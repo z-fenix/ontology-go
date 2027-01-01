@@ -669,6 +669,81 @@ type TimeSeriesRollupResult struct {
 	Truncated        bool                     `json:"truncated,omitempty"`
 }
 
+// TimeSeriesBatchItemRequest identifies one object timeseries property in BatchPoints.
+type TimeSeriesBatchItemRequest struct {
+	ObjectType string `json:"objectType"`
+	PK         string `json:"pk"`
+	Property   string `json:"property"`
+	From       string `json:"from,omitempty"`
+	To         string `json:"to,omitempty"`
+	Interval   string `json:"interval,omitempty"`
+	Agg        string `json:"agg,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}
+
+// TimeSeriesBatchPointsRequest retrieves up to 100 authorized object timeseries properties in one call.
+type TimeSeriesBatchPointsRequest struct {
+	Items           []TimeSeriesBatchItemRequest `json:"items"`
+	From            string                       `json:"from,omitempty"`
+	To              string                       `json:"to,omitempty"`
+	Interval        string                       `json:"interval,omitempty"`
+	Agg             string                       `json:"agg,omitempty"`
+	Limit           int                          `json:"limit,omitempty"`
+	OntologyVersion *int64                       `json:"ontologyVersion,omitempty"`
+}
+
+// TimeSeriesBatchPointsItem holds one object timeseries response item (or item-level error).
+type TimeSeriesBatchPointsItem struct {
+	ObjectType string            `json:"objectType"`
+	PK         string            `json:"pk"`
+	Property   string            `json:"property"`
+	SeriesID   string            `json:"seriesId,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Unit       string            `json:"unit,omitempty"`
+	Dimension  string            `json:"dimension,omitempty"`
+	Interval   string            `json:"interval,omitempty"`
+	Agg        string            `json:"agg,omitempty"`
+	Points     []TimeSeriesPoint `json:"points"`
+	Truncated  bool              `json:"truncated,omitempty"`
+	ErrorCode  string            `json:"errorCode,omitempty"`
+	Error      string            `json:"error,omitempty"`
+}
+
+// TimeSeriesBatchPointsResult is returned by TimeSeriesClient.BatchPoints.
+type TimeSeriesBatchPointsResult struct {
+	OntologyVersion int64                       `json:"ontologyVersion"`
+	Results         []TimeSeriesBatchPointsItem `json:"results"`
+}
+
+// SuggestObjectsRequest requests security-trimmed prefix/fuzzy autocomplete suggestions.
+type SuggestObjectsRequest struct {
+	Prefix          string   `json:"prefix"`
+	ObjectTypes     []string `json:"objectTypes,omitempty"`
+	InterfaceType   string   `json:"interfaceType,omitempty"`
+	Where           Where    `json:"where,omitempty"`
+	Fuzzy           bool     `json:"fuzzy,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
+	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+}
+
+// ObjectSuggestion is one security-trimmed autocomplete candidate returned by SuggestObjects.
+type ObjectSuggestion struct {
+	ObjectType   string   `json:"objectType"`
+	PK           string   `json:"pk"`
+	RID          string   `json:"rid"`
+	Title        string   `json:"title"`
+	Subtitle     string   `json:"subtitle,omitempty"`
+	MatchedField string   `json:"matchedField,omitempty"`
+	Score        float64  `json:"score"`
+	Markings     []string `json:"markings,omitempty"`
+}
+
+// SuggestObjectsResult is returned by Client.SuggestObjects.
+type SuggestObjectsResult struct {
+	OntologyVersion int64              `json:"ontologyVersion"`
+	Suggestions     []ObjectSuggestion `json:"suggestions"`
+}
+
 // SavedObjectSet represents a permanent, shareable ObjectSet definition.
 type SavedObjectSet struct {
 	ObjectSetID      string       `json:"objectSetId"`
@@ -2750,6 +2825,14 @@ func (c *TimeSeriesClient) Rollup(ctx context.Context, req TimeSeriesRollupReque
 	return &out, nil
 }
 
+func (c *TimeSeriesClient) BatchPoints(ctx context.Context, req TimeSeriesBatchPointsRequest) (*TimeSeriesBatchPointsResult, error) {
+	var out TimeSeriesBatchPointsResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/batch-points", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *TimeSeriesClient) Correlate(ctx context.Context, req TimeSeriesCorrelateRequest) (*TimeSeriesCorrelateResult, error) {
 	var out TimeSeriesCorrelateResult
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/timeseries/correlate", req, nil, &out); err != nil {
@@ -4045,6 +4128,19 @@ func (c *Client) ObjectsContext(ctx context.Context, req ContextRequest) (*Conte
 func (c *Client) MultiObjectHybridSearch(ctx context.Context, req MultiObjectHybridSearchRequest) (*SearchResultPage[map[string]any], error) {
 	var out SearchResultPage[map[string]any]
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objects/search/hybrid", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SuggestObjects executes security-trimmed prefix and fuzzy autocomplete across authorized object types or one scoped type.
+func (c *Client) SuggestObjects(ctx context.Context, objectType string, req SuggestObjectsRequest) (*SuggestObjectsResult, error) {
+	p := "/objects/suggest"
+	if strings.TrimSpace(objectType) != "" {
+		p = "/objects/" + url.PathEscape(objectType) + "/suggest"
+	}
+	var out SuggestObjectsResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, p, req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

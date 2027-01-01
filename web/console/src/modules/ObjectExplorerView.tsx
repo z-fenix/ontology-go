@@ -2648,6 +2648,7 @@ export function ObjectExplorerView({
                         property={k}
                         defaultUnit={prop?.timeseries?.defaultUnit}
                         defaultInterval={prop?.timeseries?.defaultInterval}
+                        formulaSummary={prop?.timeseries?.formula?.expression}
                       />
                     </Card>
                   );

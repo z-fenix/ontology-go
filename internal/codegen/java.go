@@ -58,7 +58,9 @@ func javaClassName(apiName string) string {
 		"SavedObjectSet", "SavedObjectSetApi",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult",
 		"TimeSeriesFormulaRef", "TimeSeriesFormulaStep", "TimeSeriesFormulaPoint", "TimeWindow", "TimeSeriesFormulaSeries", "TimeSeriesFormulaResult",
-		"TimeSeriesRollupRequest", "TimeSeriesRollupBucket", "TimeSeriesRollupGroup", "TimeSeriesRollupResult", "TimeSeriesApi",
+		"TimeSeriesRollupRequest", "TimeSeriesRollupBucket", "TimeSeriesRollupGroup", "TimeSeriesRollupResult",
+		"TimeSeriesBatchItemRequest", "TimeSeriesBatchPointsRequest", "TimeSeriesBatchPointsItem", "TimeSeriesBatchPointsResult",
+		"ObjectSuggestion", "SuggestObjectsResult", "TimeSeriesApi",
 		"WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalApi",
 		"GeoPoint", "GeoShape", "MediaReference", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
@@ -1071,6 +1073,36 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
                 body.put("highlight", true);
             }
             return Conv.searchPage(transport.request("query", "POST", "/objects/search/hybrid", body, null), Json::obj);
+        }
+
+        /** Security-trimmed prefix and fuzzy autocomplete across authorized object types or one scoped type. */
+        public SuggestObjectsResult suggestObjects(String prefix, String objectType, List<String> objectTypes, Boolean fuzzy, Integer limit) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("prefix", java.util.Objects.requireNonNull(prefix, "prefix is required"));
+            if (objectTypes != null && !objectTypes.isEmpty()) {
+                body.put("objectTypes", objectTypes);
+            }
+            if (fuzzy != null) {
+                body.put("fuzzy", fuzzy);
+            }
+            if (limit != null && limit > 0) {
+                body.put("limit", limit);
+            }
+            String path = (objectType != null && !objectType.isEmpty())
+                    ? "/objects/" + Transport.enc(objectType) + "/suggest"
+                    : "/objects/suggest";
+            Map<String, Object> d = transport.request("query", "POST", path, body, null);
+            List<ObjectSuggestion> suggestions = new ArrayList<>();
+            for (Object x : Json.list(d.get("suggestions"))) {
+                Map<String, Object> s = Json.obj(x);
+                Double sc = Json.dbl(s.get("score"));
+                suggestions.add(new ObjectSuggestion(
+                        Json.str(s.get("objectType")), Json.str(s.get("pk")), Json.str(s.get("rid")),
+                        Json.str(s.get("title")), Json.str(s.get("subtitle")), Json.str(s.get("matchedField")),
+                        sc == null ? 0.0 : sc.doubleValue(), Json.strList(s.get("markings"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new SuggestObjectsResult(ver == null ? 0L : ver.longValue(), suggestions);
         }
 
         /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */

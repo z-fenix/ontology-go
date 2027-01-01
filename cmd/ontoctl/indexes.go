@@ -57,9 +57,10 @@ func newIndexesCmd(stdout, stderr io.Writer) *cobra.Command {
 		timeout                     time.Duration
 	)
 	cmd := &cobra.Command{
-		Use:   "indexes <ontology>",
-		Short: "Show how far the creation of the declared indexes is (exit 1 if one has failed)",
-		Args:  cobra.ExactArgs(1),
+		Use:     "indexes <ontology>",
+		Aliases: []string{"index"},
+		Short:   "Show index build progress and manage resumable vector backfill jobs",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if omsURL == "" {
 				return fmt.Errorf("--oms (or ONTO_OMS_URL) is required")
@@ -108,5 +109,127 @@ func newIndexesCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&orgID, "org", "", "organization (X-Org-Id)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the response as JSON")
 	cmd.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "request timeout")
+	cmd.AddCommand(newVectorBackfillCmd(stdout, stderr))
 	return cmd
+}
+
+func newVectorBackfillCmd(stdout, stderr io.Writer) *cobra.Command {
+	var (
+		omsURL, actor, orgID, ontology, objectType, property, mode string
+		batchSize, rateLimit                                       int
+		asJSON                                                     bool
+		timeout                                                    time.Duration
+	)
+	baseCmd := &cobra.Command{
+		Use:   "backfill-vectors",
+		Short: "Start, list, inspect, pause, resume, or cancel resumable vector backfill jobs",
+	}
+	addCommon := func(c *cobra.Command) {
+		c.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL (default $ONTO_OMS_URL)")
+		c.Flags().StringVar(&ontology, "ontology", "", "target ontology apiName")
+		c.Flags().StringVar(&actor, "actor", "", "caller identity for dev OMS (default $ONTO_ACTOR)")
+		c.Flags().StringVar(&orgID, "org", "", "organization (X-Org-Id)")
+		c.Flags().BoolVar(&asJSON, "json", false, "print raw JSON")
+		c.Flags().DurationVar(&timeout, "timeout", 15*time.Second, "request timeout")
+	}
+
+	startCmd := &cobra.Command{
+		Use:   "start",
+		Short: "Start a resumable background vector re-embedding job",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if omsURL == "" || ontology == "" || objectType == "" {
+				return fmt.Errorf("--oms, --ontology, and --type are required")
+			}
+			body := map[string]any{
+				"objectType":    objectType,
+				"property":      property,
+				"embeddingMode": mode,
+				"batchSize":     batchSize,
+				"rateLimitRps":  rateLimit,
+			}
+			rawBody, err := json.Marshal(body)
+			if err != nil {
+				return err
+			}
+			raw, err := callOMS(cmd.Context(), timeout, http.MethodPost,
+				strings.TrimRight(omsURL, "/")+"/api/v1/ontologies/"+ontology+"/indexes/vector-backfill",
+				rawBody, actor, orgID, stderr)
+			if err != nil {
+				return err
+			}
+			_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+			return err
+		},
+	}
+	addCommon(startCmd)
+	startCmd.Flags().StringVar(&objectType, "type", "", "object type apiName")
+	startCmd.Flags().StringVar(&property, "property", "_default", "target property name or _default")
+	startCmd.Flags().StringVar(&mode, "mode", "live", "embedding mode: live | deterministic | text")
+	startCmd.Flags().IntVar(&batchSize, "batch-size", 200, "rows per keyset batch (1..5000)")
+	startCmd.Flags().IntVar(&rateLimit, "rate-limit-rps", 50, "max rows per second (0 = unlimited)")
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List vector backfill jobs for an ontology",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if omsURL == "" || ontology == "" {
+				return fmt.Errorf("--oms and --ontology are required")
+			}
+			raw, err := callOMS(cmd.Context(), timeout, http.MethodGet,
+				strings.TrimRight(omsURL, "/")+"/api/v1/ontologies/"+ontology+"/indexes/vector-backfill",
+				nil, actor, orgID, stderr)
+			if err != nil {
+				return err
+			}
+			_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+			return err
+		},
+	}
+	addCommon(listCmd)
+
+	getCmd := &cobra.Command{
+		Use:   "get <jobId>",
+		Short: "Inspect one vector backfill job",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if omsURL == "" || ontology == "" {
+				return fmt.Errorf("--oms and --ontology are required")
+			}
+			raw, err := callOMS(cmd.Context(), timeout, http.MethodGet,
+				strings.TrimRight(omsURL, "/")+"/api/v1/ontologies/"+ontology+"/indexes/vector-backfill/"+args[0],
+				nil, actor, orgID, stderr)
+			if err != nil {
+				return err
+			}
+			_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+			return err
+		},
+	}
+	addCommon(getCmd)
+
+	makeAction := func(verb string) *cobra.Command {
+		c := &cobra.Command{
+			Use:   verb + " <jobId>",
+			Short: fmt.Sprintf("%s a vector backfill job", strings.ToUpper(verb[:1])+verb[1:]),
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if omsURL == "" || ontology == "" {
+					return fmt.Errorf("--oms and --ontology are required")
+				}
+				raw, err := callOMS(cmd.Context(), timeout, http.MethodPost,
+					strings.TrimRight(omsURL, "/")+"/api/v1/ontologies/"+ontology+"/indexes/vector-backfill/"+args[0]+"/"+verb,
+					nil, actor, orgID, stderr)
+				if err != nil {
+					return err
+				}
+				_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+				return err
+			},
+		}
+		addCommon(c)
+		return c
+	}
+
+	baseCmd.AddCommand(startCmd, listCmd, getCmd, makeAction("pause"), makeAction("resume"), makeAction("cancel"))
+	return baseCmd
 }

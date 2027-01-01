@@ -66,6 +66,7 @@ type Report struct {
 	Attachments     *AttachmentReport    `json:"attachments,omitempty"`
 	MediaDocuments  *AttachmentReport    `json:"mediaDocuments,omitempty"`
 	ReportArchives  *AttachmentReport    `json:"reportArchives,omitempty"`
+	ExportArchives  *AttachmentReport    `json:"exportArchives,omitempty"`
 	Permissions     *PermissionsReport   `json:"permissions,omitempty"`
 	ExpiredGrants   *ExpiredGrantsReport `json:"expiredGrants,omitempty"`
 	LegacyEncrypted *LegacyKeyReport     `json:"legacyEncrypted,omitempty"`
@@ -433,6 +434,49 @@ FROM query.live_report_snapshot WHERE org_id = $1 AND s3_key <> '' ORDER BY rend
 		}
 		if archRep.Missing > 0 {
 			r.problem("%d of %d report archives are missing or incomplete in the object store", archRep.Missing, archRep.Bound)
+		}
+	}
+
+	// Verify persisted async streaming S3 exports (query.export_job.s3_key <> '').
+	var hasExportS3 bool
+	if err := p.DB.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'query' AND table_name = 'export_job' AND column_name = 's3_key'
+)`).Scan(&hasExportS3); err == nil && hasExportS3 {
+		expRep := &AttachmentReport{}
+		r.ExportArchives = expRep
+		for _, org := range orgs {
+			if err := p.read(ctx, org, func(tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, `
+SELECT id, s3_key, byte_size, ontology, object_type
+FROM query.export_job WHERE org_id = $1 AND status = 'COMPLETED' AND s3_key <> '' ORDER BY created_at DESC`, org)
+				if err != nil {
+					return err
+				}
+				var id, key, ontology, objType string
+				var want int64
+				_, err = pgx.ForEachRow(rows, []any{&id, &key, &want, &ontology, &objType}, func() error {
+					expRep.Bound++
+					size, ok := sizes[strings.TrimLeft(key, "/")]
+					if ok && (want <= 0 || size == want) {
+						return nil
+					}
+					expRep.Missing++
+					state := "missing"
+					if ok {
+						state = fmt.Sprintf("%d bytes instead of %d", size, want)
+					}
+					example(&expRep.Examples, "%s of %s %s in organization %s: %s", id, ontology, objType, org, state)
+					return nil
+				})
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if expRep.Missing > 0 {
+			r.problem("%d of %d async export archives are missing or incomplete in the object store", expRep.Missing, expRep.Bound)
 		}
 	}
 

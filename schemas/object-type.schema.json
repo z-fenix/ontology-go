@@ -795,7 +795,7 @@
   "timeseriesConfig": {
    "type": "object",
    "additionalProperties": false,
-   "description": "External timeseries federation routing metadata (OT029).",
+   "description": "External timeseries federation routing, hosted Iceberg dataset binding, or declarative derived formula pipeline (OT029, OT048).",
    "properties": {
     "connector": {
      "type": "string",
@@ -807,11 +807,71 @@
     },
     "table": {
      "type": "string",
-     "description": "Optional SQL table for postgres/mysql telemetry sources."
+     "description": "Optional SQL table for postgres/mysql/mssql/clickhouse telemetry sources."
     },
     "functionRef": {
      "$ref": "common.schema.json#/$defs/memberName",
      "description": "Optional read-only FunctionType apiName returning timeseries points."
+    },
+    "dataset": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Hosted Apache Iceberg dataset backing this timeseries property via pipeline-runner DuckDB rollup."
+    },
+    "datasetBranch": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Optional Iceberg branch name for the backing dataset (default main)."
+    },
+    "seriesIdColumn": {
+     "type": "string",
+     "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+    },
+    "timestampColumn": {
+     "type": "string",
+     "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+    },
+    "valueColumn": {
+     "type": "string",
+     "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+    },
+    "formula": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": ["inputs", "steps"],
+     "properties": {
+      "inputs": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 10,
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["alias", "property"],
+        "properties": {
+         "alias": { "type": "string", "minLength": 1 },
+         "property": { "$ref": "common.schema.json#/$defs/memberName" },
+         "interval": { "type": "string" },
+         "agg": { "type": "string" }
+        }
+       }
+      },
+      "steps": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["output", "op"],
+        "properties": {
+         "output": { "type": "string", "minLength": 1 },
+         "op": { "type": "string", "minLength": 1 }
+        }
+       }
+      },
+      "output": { "type": "string", "minLength": 1 }
+     }
     },
     "defaultUnit": {
      "type": "string"

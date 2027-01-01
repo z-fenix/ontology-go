@@ -7,13 +7,14 @@ import {
   executeLogicFunction,
   getObject,
   searchObjects,
+  suggestObjectsOfType,
   validateAction,
   type SessionConfig,
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, FieldLabel, Input, Select, Textarea } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
-import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectView } from "../types";
+import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectSuggestion, ObjectView } from "../types";
 import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
 import { useRepeatableApply } from "../utils/repeatableApply";
 import {
@@ -1134,6 +1135,22 @@ export function GovernedActionForm({
               </option>
             ))}
           </Select>
+        ) : p.type.kind === "objectRef" && p.type.objectType ? (
+          <ObjectRefSuggestInput
+            session={session}
+            actionApiName={action.apiName}
+            paramName={pn}
+            objectType={p.type.objectType}
+            value={values[pn] ?? ""}
+            onChange={(val) => handleUserChange(pn, val)}
+            hasError={Boolean(fieldErr)}
+            errStyle={errStyle}
+            placeholder={
+              p.default !== undefined && p.default !== null
+                ? String(p.default)
+                : `<${p.type.objectType} PK>`
+            }
+          />
         ) : (
           <Input
             type={isNumeric ? "number" : "text"}
@@ -1555,5 +1572,141 @@ export function GovernedActionForm({
       />
       <CardBody>{formBody}</CardBody>
     </Card>
+  );
+}
+
+interface ObjectRefSuggestInputProps {
+  session: SessionConfig;
+  actionApiName: string;
+  paramName: string;
+  objectType: string;
+  value: string;
+  onChange: (val: string) => void;
+  hasError: boolean;
+  errStyle?: React.CSSProperties;
+  placeholder?: string;
+}
+
+function ObjectRefSuggestInput({
+  session,
+  actionApiName,
+  paramName,
+  objectType,
+  value,
+  onChange,
+  hasError,
+  errStyle,
+  placeholder,
+}: ObjectRefSuggestInputProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<ObjectSuggestion[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      void suggestObjectsOfType(session, objectType, {
+        prefix: value.trim(),
+        fuzzy: true,
+        limit: 8,
+      })
+        .then((res) => {
+          if (!cancelled) setItems(res.suggestions ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setItems([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, value, objectType, session.ontology, session.branch, session.scenarioId, session.token, session.actor]);
+
+  return (
+    <div className="relative">
+      <Input
+        type="text"
+        value={value}
+        onFocus={() => setOpen(true)}
+        onBlur={() => window.setTimeout(() => setOpen(false), 160)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        className="w-full h-8 text-[12px] font-mono-num"
+        style={errStyle}
+        aria-invalid={hasError}
+        data-testid={`action-param-${actionApiName}-${paramName}`}
+        placeholder={placeholder || t("timeseriesSpatialSuggestExports.suggestPlaceholder")}
+      />
+      {open && (
+        <div
+          className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border shadow-lg p-1 flex flex-col gap-0.5"
+          style={{
+            background: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+          data-testid="action-objectref-suggest-popover"
+        >
+          {loading ? (
+            <div className="px-2 py-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {t("timeseriesSpatialSuggestExports.suggestLoading")}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {t("timeseriesSpatialSuggestExports.suggestEmpty")}
+            </div>
+          ) : (
+            items.map((s) => (
+              <button
+                key={`${s.objectType}:${s.pk}`}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(s.pk);
+                  setOpen(false);
+                }}
+                onClick={() => {
+                  onChange(s.pk);
+                  setOpen(false);
+                }}
+                className="w-full text-left rounded px-2 py-1.5 text-[11.5px] transition-colors cursor-pointer flex flex-col gap-0.5"
+                style={{
+                  background: "var(--bg-surface-muted)",
+                  color: "var(--text-primary)",
+                }}
+                data-testid={`action-suggest-item-${s.pk}`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-medium truncate">{s.title || s.pk}</span>
+                  <span className="font-mono text-[10.5px] shrink-0" style={{ color: "var(--text-secondary)" }}>
+                    {s.pk}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  {s.matchedField && (
+                    <span>
+                      {t("timeseriesSpatialSuggestExports.suggestMatchedField", { field: s.matchedField })}
+                    </span>
+                  )}
+                  {(s.markings ?? []).map((m) => (
+                    <Badge key={m} tone="amber" mono className="text-[9.5px]">
+                      {m}
+                    </Badge>
+                  ))}
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
   );
 }

@@ -1,5 +1,6 @@
-import { Activity, RefreshCw } from "lucide-react";
+import { Activity, RefreshCw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { getTimeSeriesPoints, type SessionConfig, type TimeSeriesPointsResult } from "../api";
 import { Badge, Button, Callout, Select } from "../design-system";
 import { getCurrentLocale } from "../i18n";
@@ -11,6 +12,7 @@ interface Props {
   property: string;
   defaultUnit?: string;
   defaultInterval?: string;
+  formulaSummary?: string;
 }
 
 export function TimeSeriesInlineChart({
@@ -20,7 +22,9 @@ export function TimeSeriesInlineChart({
   property,
   defaultUnit,
   defaultInterval,
+  formulaSummary,
 }: Props) {
+  const { t } = useTranslation();
   const isEn = getCurrentLocale() === "en-US";
   const [interval, setInterval] = useState(defaultInterval || "15m");
   const [agg, setAgg] = useState("avg");
@@ -90,6 +94,21 @@ export function TimeSeriesInlineChart({
             </Badge>
           )}
           {data?.source && <Badge tone="neutral" mono>{data.source}</Badge>}
+          {(Boolean(formulaSummary) || Boolean(data?.source?.startsWith("formula:"))) && (
+            <span
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium border"
+              style={{
+                background: "var(--ai-soft)",
+                color: "var(--ai-text)",
+                borderColor: "var(--ai-border)",
+              }}
+              title={formulaSummary || t("timeseriesSpatialSuggestExports.derivedFormulaTooltip")}
+              data-testid="derived-timeseries-formula-badge"
+            >
+              <Sparkles size={10} />
+              <span>{t("timeseriesSpatialSuggestExports.derivedFormulaBadge")}</span>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           <Select value={interval} onChange={(e) => setInterval(e.target.value)} className="h-7 text-[11px] w-[76px]">

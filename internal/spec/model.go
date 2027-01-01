@@ -437,14 +437,81 @@ type DerivedOperand struct {
 	Literal  any    `yaml:"literal,omitempty" json:"literal,omitempty"`
 }
 
-// TimeSeriesConfig declares external timeseries federation routing on a `timeseries` property.
+// TimeSeriesFormulaInput binds one same-owner timeseries property to a formula alias (OT048).
+type TimeSeriesFormulaInput struct {
+	Alias    string `yaml:"alias" json:"alias"`
+	Property string `yaml:"property" json:"property"`
+	Interval string `yaml:"interval,omitempty" json:"interval,omitempty"`
+	Agg      string `yaml:"agg,omitempty" json:"agg,omitempty"`
+}
+
+// TimeSeriesFormulaStepSpec declares one deterministic operator step inside a declarative derived timeseries property.
+type TimeSeriesFormulaStepSpec struct {
+	Output         string   `yaml:"output" json:"output"`
+	Op             string   `yaml:"op" json:"op"`
+	Input          string   `yaml:"input,omitempty" json:"input,omitempty"`
+	Left           string   `yaml:"left,omitempty" json:"left,omitempty"`
+	Right          string   `yaml:"right,omitempty" json:"right,omitempty"`
+	BinaryOp       string   `yaml:"binaryOp,omitempty" json:"binaryOp,omitempty"`
+	Window         int      `yaml:"window,omitempty" json:"window,omitempty"`
+	Shift          string   `yaml:"shift,omitempty" json:"shift,omitempty"`
+	Sigma          float64  `yaml:"sigma,omitempty" json:"sigma,omitempty"`
+	ThresholdOp    string   `yaml:"thresholdOp,omitempty" json:"thresholdOp,omitempty"`
+	ThresholdValue *float64 `yaml:"thresholdValue,omitempty" json:"thresholdValue,omitempty"`
+	MinDuration    string   `yaml:"minDuration,omitempty" json:"minDuration,omitempty"`
+	MaxGap         string   `yaml:"maxGap,omitempty" json:"maxGap,omitempty"`
+	FromUnit       string   `yaml:"fromUnit,omitempty" json:"fromUnit,omitempty"`
+	ToUnit         string   `yaml:"toUnit,omitempty" json:"toUnit,omitempty"`
+	Method         string   `yaml:"method,omitempty" json:"method,omitempty"`
+	ForecastMethod string   `yaml:"forecastMethod,omitempty" json:"forecastMethod,omitempty"`
+	HorizonSteps   int      `yaml:"horizonSteps,omitempty" json:"horizonSteps,omitempty"`
+	PeriodSteps    int      `yaml:"periodSteps,omitempty" json:"periodSteps,omitempty"`
+	Damping        *float64 `yaml:"damping,omitempty" json:"damping,omitempty"`
+	Alpha          *float64 `yaml:"alpha,omitempty" json:"alpha,omitempty"`
+	Beta           *float64 `yaml:"beta,omitempty" json:"beta,omitempty"`
+	Gamma          *float64 `yaml:"gamma,omitempty" json:"gamma,omitempty"`
+}
+
+// TimeSeriesFormulaSpec declares a derived timeseries property computed from same-object timeseries inputs (OT048).
+type TimeSeriesFormulaSpec struct {
+	Inputs []TimeSeriesFormulaInput    `yaml:"inputs" json:"inputs"`
+	Steps  []TimeSeriesFormulaStepSpec `yaml:"steps" json:"steps"`
+	Output string                      `yaml:"output,omitempty" json:"output,omitempty"`
+}
+
+// TimeSeriesConfig declares external timeseries federation routing, hosted Iceberg backing,
+// or a declarative derived formula pipeline on a `timeseries` property.
 type TimeSeriesConfig struct {
-	Connector       string `yaml:"connector,omitempty" json:"connector,omitempty"`
-	Endpoint        string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Table           string `yaml:"table,omitempty" json:"table,omitempty"`
-	FunctionRef     string `yaml:"functionRef,omitempty" json:"functionRef,omitempty"`
-	DefaultUnit     string `yaml:"defaultUnit,omitempty" json:"defaultUnit,omitempty"`
-	DefaultInterval string `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
+	Connector       string                 `yaml:"connector,omitempty" json:"connector,omitempty"`
+	Endpoint        string                 `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Table           string                 `yaml:"table,omitempty" json:"table,omitempty"`
+	FunctionRef     string                 `yaml:"functionRef,omitempty" json:"functionRef,omitempty"`
+	Dataset         string                 `yaml:"dataset,omitempty" json:"dataset,omitempty"`
+	DatasetBranch   string                 `yaml:"datasetBranch,omitempty" json:"datasetBranch,omitempty"`
+	SeriesIDColumn  string                 `yaml:"seriesIdColumn,omitempty" json:"seriesIdColumn,omitempty"`
+	TimestampColumn string                 `yaml:"timestampColumn,omitempty" json:"timestampColumn,omitempty"`
+	ValueColumn     string                 `yaml:"valueColumn,omitempty" json:"valueColumn,omitempty"`
+	Formula         *TimeSeriesFormulaSpec `yaml:"formula,omitempty" json:"formula,omitempty"`
+	DefaultUnit     string                 `yaml:"defaultUnit,omitempty" json:"defaultUnit,omitempty"`
+	DefaultInterval string                 `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
+}
+
+// EffectiveColumns returns the resolved (seriesId, timestamp, value) column names for SQL/Iceberg timeseries backing.
+func (cfg *TimeSeriesConfig) EffectiveColumns() (seriesCol, tsCol, valCol string) {
+	seriesCol, tsCol, valCol = "series_id", "ts", "value"
+	if cfg == nil {
+		return seriesCol, tsCol, valCol
+	}
+	if s := strings.TrimSpace(cfg.SeriesIDColumn); s != "" {
+		seriesCol = s
+	}
+	if s := strings.TrimSpace(cfg.TimestampColumn); s != "" {
+		tsCol = s
+	}
+	if s := strings.TrimSpace(cfg.ValueColumn); s != "" {
+		valCol = s
+	}
+	return seriesCol, tsCol, valCol
 }
 
 // Cipher mask pattern constants for column-level envelope-encrypted properties (OT043).
@@ -559,6 +626,11 @@ func (p *Property) IsDerived() bool { return p != nil && p.Derived != nil }
 // IsFunctionDerived reports whether p is a page-vectorized hosted FunctionType derived property (OT044).
 func (p *Property) IsFunctionDerived() bool {
 	return p != nil && p.Derived != nil && p.Derived.Function != nil
+}
+
+// IsDerivedTimeSeries reports whether p is a declarative formula-derived timeseries property (OT048).
+func (p *Property) IsDerivedTimeSeries() bool {
+	return p != nil && p.Type.Base == TTimeSeries && p.TimeSeries != nil && p.TimeSeries.Formula != nil
 }
 
 // InterfaceLink is a relationship requirement declared on an InterfaceType (Interfaces v2).

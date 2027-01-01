@@ -1318,6 +1318,74 @@ export interface TimeSeriesRollupResult {
   truncated?: boolean;
 }
 
+export interface TimeSeriesBatchItemRequest {
+  objectType: string;
+  pk: string;
+  property: string;
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: string;
+  limit?: number;
+}
+
+export interface TimeSeriesBatchPointsRequest {
+  items: TimeSeriesBatchItemRequest[];
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: string;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesBatchPointsItem {
+  objectType: string;
+  pk: string;
+  property: string;
+  seriesId?: string;
+  source?: string;
+  unit?: string;
+  dimension?: string;
+  interval?: string;
+  agg?: string;
+  points: TimeSeriesPoint[];
+  truncated?: boolean;
+  errorCode?: string;
+  error?: string;
+}
+
+export interface TimeSeriesBatchPointsResult {
+  ontologyVersion: number;
+  results: TimeSeriesBatchPointsItem[];
+}
+
+export interface SuggestObjectsRequest {
+  prefix: string;
+  objectTypes?: string[];
+  interfaceType?: string;
+  where?: Where<string>;
+  fuzzy?: boolean;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface ObjectSuggestion {
+  objectType: string;
+  pk: string;
+  rid: string;
+  title: string;
+  subtitle?: string;
+  matchedField?: string;
+  score: number;
+  markings?: string[];
+}
+
+export interface SuggestObjectsResult {
+  ontologyVersion: number;
+  suggestions: ObjectSuggestion[];
+}
+
 export interface WatchEvent<T extends string = string, P = Record<string, unknown>> {
   event: string;
   seq: number;
@@ -2347,6 +2415,11 @@ export class TimeSeriesClient {
   /** Evaluates a zero-persistence federated fleet timeseries rollup over an authorized ObjectSet (<= 200 visible objects). */
   rollup(req: TimeSeriesRollupRequest): Promise<TimeSeriesRollupResult> {
     return this.t.request("query", "POST", "/timeseries/rollup", req);
+  }
+
+  /** Vectorized batch retrieval of up to 100 authorized object timeseries properties (supports hosted Iceberg, SQL, and derived formulas). */
+  batchPoints(req: TimeSeriesBatchPointsRequest): Promise<TimeSeriesBatchPointsResult> {
+    return this.t.request("query", "POST", "/timeseries/batch-points", req);
   }
 
   /** Computes Pearson & Spearman cross-correlation curves across [-maxLagSteps, +maxLagSteps] for two authorized timeseries. */

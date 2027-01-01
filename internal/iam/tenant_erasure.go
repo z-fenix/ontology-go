@@ -106,7 +106,7 @@ var erasureCategories = []erasureCategory{
 	{name: "sdkApplications", tables: []string{"oms.sdk_application_release", "oms.sdk_application"}},
 	{name: "packages", tables: []string{"oms.package_asset_lock", "oms.package_install", "oms.package_release"}},
 	{name: "ontologies", check: noSharedOntologies, tables: []string{"oms.asset_usage_daily", "oms.ontology_import_ref", "oms.proposal_comment", "oms.proposal_review", "oms.change_proposal",
-		"oms.branch_protection", "oms.code_rule", "oms.code_sequence", "oms.type_registry", "oms.migration_backfill_job", "oms.applied_migration", "oms.branch",
+		"oms.branch_protection", "oms.code_rule", "oms.code_sequence", "oms.type_registry", "oms.vector_backfill_job", "oms.migration_backfill_job", "oms.applied_migration", "oms.branch",
 		"oms.ontology_version_file", "oms.ontology_version", "oms.ontology"}},
 
 	{name: "securityPolicies", tables: []string{"oms.egress_policy", "iam.checkpoint_policy", "iam.security_governance_policy", "iam.access_review_item", "iam.access_review_campaign", "iam.cipher_license", "iam.service_principal_grant", "iam.emergency_access_session", "iam.marking_declassify_grant", "iam.purpose_grant", "iam.access_purpose"}},

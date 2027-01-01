@@ -1001,6 +1001,137 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/indexes/vector-backfill:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    post:
+      operationId: startVectorBackfill
+      summary: Start a resumable background keyset vector re-embedding backfill job
+      tags:
+      - versions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [objectType]
+              properties:
+                objectType: { type: string }
+                property: { type: string, default: _default }
+                embeddingMode: { type: string, enum: [live, deterministic, text], default: live }
+                batchSize: { type: integer, minimum: 1, maximum: 5000, default: 200 }
+                rateLimitRps: { type: integer, minimum: 0, default: 50 }
+      responses:
+        '202':
+          description: Enqueued vector backfill job.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Live embedding provider is not configured (EMBEDDER_NOT_CONFIGURED).
+    get:
+      operationId: listVectorBackfills
+      summary: List recent resumable vector backfill jobs for an ontology
+      tags:
+      - versions
+      responses:
+        '200':
+          description: List of vector backfill jobs.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/indexes/vector-backfill/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: jobId
+      in: path
+      required: true
+      schema: { type: string }
+    get:
+      operationId: getVectorBackfill
+      summary: Get progress, keyset cursor, and status of one vector backfill job
+      tags:
+      - versions
+      responses:
+        '200':
+          description: Vector backfill job details.
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/indexes/vector-backfill/{jobId}/pause:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: jobId
+      in: path
+      required: true
+      schema: { type: string }
+    post:
+      operationId: pauseVectorBackfill
+      summary: Pause a pending or running vector backfill job at its current keyset cursor
+      tags:
+      - versions
+      responses:
+        '200':
+          description: Paused vector backfill job.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Invalid job state transition.
+  /api/v1/ontologies/{ont}/indexes/vector-backfill/{jobId}/resume:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: jobId
+      in: path
+      required: true
+      schema: { type: string }
+    post:
+      operationId: resumeVectorBackfill
+      summary: Resume a paused or failed vector backfill job from its last checkpointed primary key
+      tags:
+      - versions
+      responses:
+        '200':
+          description: Resumed vector backfill job.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Invalid job state transition.
+  /api/v1/ontologies/{ont}/indexes/vector-backfill/{jobId}/cancel:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema: { type: string }
+    - name: jobId
+      in: path
+      required: true
+      schema: { type: string }
+    post:
+      operationId: cancelVectorBackfill
+      summary: Cancel a vector backfill job permanently
+      tags:
+      - versions
+      responses:
+        '200':
+          description: Cancelled vector backfill job.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Invalid job state transition.
   /api/v1/ontologies/{ont}/branches:
     parameters:
     - name: ont

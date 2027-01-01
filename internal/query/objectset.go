@@ -305,17 +305,28 @@ func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjec
 	if err != nil {
 		return nil, err
 	}
-	plan, err := objstore.InspectObjectSet(ont, expanded, nil)
-	if err != nil {
-		return nil, queryErr(err)
+	var resultKind objstore.SetTargetKind
+	var resultType string
+	if objectSetHasVirtualSpatialJoin(ont, expanded) {
+		target, err := inspectCrossStorageTarget(ont, expanded, 0)
+		if err != nil {
+			return nil, err
+		}
+		resultKind, resultType = target.Kind, target.Name
+	} else {
+		plan, err := objstore.InspectObjectSet(ont, expanded, nil)
+		if err != nil {
+			return nil, queryErr(err)
+		}
+		resultKind, resultType = plan.Target.Kind, plan.Target.Name
 	}
 	now := time.Now().UTC()
 	rec := StoredObjectSet{
 		ID:         newObjectSetID(),
 		Ontology:   ont.APIName,
 		ObjectSet:  *expanded,
-		ResultKind: plan.Target.Kind,
-		ResultType: plan.Target.Name,
+		ResultKind: resultKind,
+		ResultType: resultType,
 		CreatedBy:  c.ID,
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(DefaultObjectSetTTL),
@@ -432,6 +443,9 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 			OntologyVersion: req.OntologyVersion,
 		})
 	}
+	if objectSetHasVirtualSpatialJoin(ont, expanded) {
+		return s.crossStorageObjectSetSearch(ctx, c, ont, expanded, req)
+	}
 	ss, ok := s.Store.(SetStore)
 	if !ok {
 		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
@@ -526,6 +540,9 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 			Limit:           req.Limit,
 			OntologyVersion: req.OntologyVersion,
 		})
+	}
+	if objectSetHasVirtualSpatialJoin(ont, expanded) {
+		return s.crossStorageObjectSetAggregate(ctx, c, ont, expanded, req)
 	}
 	ss, ok := s.Store.(SetStore)
 	if !ok {

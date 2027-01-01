@@ -57,7 +57,7 @@ func pyClassName(apiName string) string {
 		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "SavedObjectSet", "SavedObjectSetsAPI", "GeoPoint", "GeoShape", "MediaReference", "MediaReferenceMetadata",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult",
 		"TimeSeriesFormulaRef", "TimeSeriesFormulaStep", "TimeSeriesFormulaPoint", "TimeWindow", "TimeSeriesFormulaSeries", "TimeSeriesFormulaResult",
-		"TimeSeriesRollupBucket", "TimeSeriesRollupGroup", "TimeSeriesRollupResult", "TimeSeriesAPI",
+		"TimeSeriesRollupBucket", "TimeSeriesRollupGroup", "TimeSeriesRollupResult", "TimeSeriesBatchPointsItem", "TimeSeriesBatchPointsResult", "ObjectSuggestion", "SuggestObjectsResult", "TimeSeriesAPI",
 		"WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalsAPI",
 		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
@@ -1031,6 +1031,51 @@ class OntologyClient:
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self.transport.request("query", "POST", "/objects/search/hybrid", body), _dict)
+
+    def suggest_objects(
+        self,
+        prefix: str,
+        *,
+        object_type: Optional[str] = None,
+        object_types: Optional[Sequence[str]] = None,
+        interface_type: Optional[str] = None,
+        where: Optional[JSONObject] = None,
+        fuzzy: Optional[bool] = None,
+        limit: Optional[int] = None,
+        ontology_version: Optional[int] = None,
+    ) -> SuggestObjectsResult:
+        """Security-trimmed prefix and fuzzy autocomplete across authorized object types."""
+        body: JSONObject = {"prefix": prefix}
+        if object_types is not None:
+            body["objectTypes"] = list(object_types)
+        if interface_type:
+            body["interfaceType"] = interface_type
+        if where is not None:
+            body["where"] = dict(where)
+        if fuzzy is not None:
+            body["fuzzy"] = fuzzy
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        path = f"/objects/{urllib.parse.quote(object_type, safe='')}/suggest" if object_type else "/objects/suggest"
+        d = self.transport.request("query", "POST", path, body)
+        suggestions: List[ObjectSuggestion] = []
+        for raw in (_dict(x) for x in _list(d.get("suggestions"))):
+            suggestions.append(ObjectSuggestion(
+                object_type=str(raw.get("objectType", "")),
+                pk=str(raw.get("pk", "")),
+                rid=str(raw.get("rid", "")),
+                title=str(raw.get("title", "")),
+                score=_float(raw.get("score")),
+                subtitle=_str(raw.get("subtitle")),
+                matched_field=_str(raw.get("matchedField")),
+                markings=tuple(str(m) for m in _list(raw.get("markings"))),
+            ))
+        return SuggestObjectsResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            suggestions=suggestions,
+        )
 
     def with_scenario(self, scenario_id: str) -> OntologyClient:
         """Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenario_id."""

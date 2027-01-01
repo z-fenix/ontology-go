@@ -41,6 +41,12 @@ type BlobStorage interface {
 	DeleteObject(ctx context.Context, key string) error
 }
 
+// StreamBlobStorage extends BlobStorage with constant-memory streaming uploads (S3 Multipart Upload).
+type StreamBlobStorage interface {
+	BlobStorage
+	PutStream(ctx context.Context, key, contentType string, r io.Reader) (int64, error)
+}
+
 // S3Client wraps the official AWS SDK for Go v2 S3 client and presigner.
 // Compatible with AWS S3, MinIO, RustFS, Ceph RGW, and Cloudflare R2.
 type S3Client struct {
@@ -264,6 +270,121 @@ func (c *S3Client) PutObject(ctx context.Context, key, contentType string, data 
 		}
 	}
 	return err
+}
+
+// PutStream uploads an arbitrarily large reader to S3 using constant-memory 5 MiB Multipart Upload
+// (falling back to single PutObject when the entire payload fits in < 5 MiB).
+func (c *S3Client) PutStream(ctx context.Context, key, contentType string, r io.Reader) (int64, error) {
+	const partSize = 5 * 1024 * 1024 // 5 MiB minimum S3 multipart chunk
+	cli, err := c.client()
+	if err != nil {
+		return 0, err
+	}
+	cleanKey := strings.TrimLeft(key, "/")
+	buf := make([]byte, partSize)
+
+	readChunk := func() ([]byte, bool, error) {
+		n, rerr := io.ReadFull(r, buf)
+		if rerr == io.EOF {
+			return nil, true, nil
+		}
+		if rerr == io.ErrUnexpectedEOF {
+			return buf[:n], true, nil
+		}
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		return buf[:n], false, nil
+	}
+
+	first, eof, err := readChunk()
+	if err != nil {
+		return 0, err
+	}
+	if eof {
+		// Entire stream fits in a single PutObject call (< 5 MiB).
+		if err := c.PutObject(ctx, cleanKey, contentType, first); err != nil {
+			return 0, err
+		}
+		return int64(len(first)), nil
+	}
+
+	createIn := &s3.CreateMultipartUploadInput{
+		Bucket: aws.String(c.Bucket),
+		Key:    aws.String(cleanKey),
+	}
+	if contentType != "" {
+		createIn.ContentType = aws.String(contentType)
+	}
+	created, err := cli.CreateMultipartUpload(ctx, createIn)
+	if err != nil {
+		var noBucket *types.NoSuchBucket
+		if errors.As(err, &noBucket) {
+			if berr := c.EnsureBucket(ctx); berr == nil {
+				created, err = cli.CreateMultipartUpload(ctx, createIn)
+			}
+		}
+	}
+	if err != nil {
+		return 0, fmt.Errorf("create S3 multipart upload: %w", err)
+	}
+	uploadID := aws.ToString(created.UploadId)
+	abort := func() {
+		_, _ = cli.AbortMultipartUpload(context.WithoutCancel(ctx), &s3.AbortMultipartUploadInput{
+			Bucket:   aws.String(c.Bucket),
+			Key:      aws.String(cleanKey),
+			UploadId: aws.String(uploadID),
+		})
+	}
+
+	var parts []types.CompletedPart
+	var totalBytes int64
+	var partNum int32 = 1
+	chunk := first
+	for {
+		if len(chunk) > 0 {
+			upOut, uerr := cli.UploadPart(ctx, &s3.UploadPartInput{
+				Bucket:        aws.String(c.Bucket),
+				Key:           aws.String(cleanKey),
+				UploadId:      aws.String(uploadID),
+				PartNumber:    aws.Int32(partNum),
+				Body:          bytes.NewReader(chunk),
+				ContentLength: aws.Int64(int64(len(chunk))),
+			})
+			if uerr != nil {
+				abort()
+				return totalBytes, fmt.Errorf("upload S3 part %d: %w", partNum, uerr)
+			}
+			parts = append(parts, types.CompletedPart{
+				ETag:       upOut.ETag,
+				PartNumber: aws.Int32(partNum),
+			})
+			totalBytes += int64(len(chunk))
+			partNum++
+		}
+		if eof {
+			break
+		}
+		chunk, eof, err = readChunk()
+		if err != nil {
+			abort()
+			return totalBytes, err
+		}
+	}
+
+	_, err = cli.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(c.Bucket),
+		Key:      aws.String(cleanKey),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{
+			Parts: parts,
+		},
+	})
+	if err != nil {
+		abort()
+		return totalBytes, fmt.Errorf("complete S3 multipart upload: %w", err)
+	}
+	return totalBytes, nil
 }
 
 // GetObject downloads an S3 object up to maxBytes.
@@ -490,6 +611,15 @@ func (m *MemBlobStorage) PresignGet(key, filename, _ string, expires time.Durati
 func (m *MemBlobStorage) PutObject(_ context.Context, key, _ string, data []byte) error {
 	m.PutBytes(key, data)
 	return nil
+}
+
+func (m *MemBlobStorage) PutStream(_ context.Context, key, _ string, r io.Reader) (int64, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, err
+	}
+	m.PutBytes(key, data)
+	return int64(len(data)), nil
 }
 
 func (m *MemBlobStorage) GetObject(_ context.Context, key string, maxBytes int64) ([]byte, error) {

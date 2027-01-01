@@ -392,11 +392,18 @@ export interface Property {
   fieldOrder?: string[];
   timeseries?: {
     connector?: string;
+    dataset?: string;
+    datasetBranch?: string;
     endpoint?: string;
     table?: string;
     functionRef?: string;
     defaultUnit?: string;
     defaultInterval?: string;
+    formula?: {
+      inputs?: Record<string, string>;
+      expression?: string;
+      pipeline?: Array<Record<string, unknown>>;
+    };
   };
 }
 
@@ -6501,12 +6508,19 @@ export interface GovernedExportJob {
   ontology: string;
   objectType: string;
   format: GovernedExportFormat;
+  mode?: "sync" | "async_stream" | string;
   rowCount: number;
+  processedRows?: number;
+  totalEstimated?: number;
+  lastCursor?: string;
+  s3Key?: string;
+  byteSize?: number;
+  errorSummary?: string;
   redactedColumns: string[];
   markingsSeen?: string[];
   watermarkDigest: string;
   justification?: string;
-  status: "PENDING_APPROVAL" | "APPROVED" | "COMPLETED" | "REJECTED";
+  status: "PENDING_APPROVAL" | "APPROVED" | "RUNNING" | "COMPLETED" | "FAILED" | "REJECTED";
   requestedBy: string;
   approvedBy?: string;
   decisionNote?: string;
@@ -6521,7 +6535,7 @@ export interface GovernedExportJob {
 }
 
 export interface GovernedExportResult {
-  mode: "DOWNLOADED" | "PENDING_APPROVAL";
+  mode: "DOWNLOADED" | "PENDING_APPROVAL" | "ASYNC_RUNNING";
   blob?: Blob;
   filename?: string;
   watermark?: string;
@@ -6529,6 +6543,75 @@ export interface GovernedExportResult {
   rowCount?: number;
   redactedColumns?: string[];
   job?: GovernedExportJob;
+}
+
+export interface ObjectSuggestion {
+  objectType: string;
+  pk: string;
+  rid: string;
+  title: string;
+  subtitle?: string;
+  matchedField?: string;
+  score: number;
+  markings?: string[];
+}
+
+export interface SuggestObjectsResult {
+  ontologyVersion: number;
+  suggestions: ObjectSuggestion[];
+}
+
+export interface TimeSeriesBatchItemRequest {
+  objectType: string;
+  pk: string;
+  property: string;
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: string;
+  limit?: number;
+}
+
+export interface TimeSeriesBatchPointsResult {
+  ontologyVersion: number;
+  results: Array<{
+    objectType: string;
+    pk: string;
+    property: string;
+    seriesId?: string;
+    source?: string;
+    unit?: string;
+    dimension?: string;
+    interval?: string;
+    agg?: string;
+    points: Array<{ ts: string; value: number; quality?: string }>;
+    truncated?: boolean;
+    errorCode?: string;
+    error?: string;
+  }>;
+}
+
+export interface VectorBackfillJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  ontologyVersion: number;
+  objectType: string;
+  property: string;
+  embeddingMode: "live" | "deterministic" | "text" | string;
+  batchSize: number;
+  rateLimitRps: number;
+  lastPk?: string;
+  processedRows: number;
+  totalEstimated: number;
+  failedRows: number;
+  status: "PENDING" | "RUNNING" | "PAUSED" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  errorSummary?: string;
+  createdBy?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SecurityGovernancePolicy {

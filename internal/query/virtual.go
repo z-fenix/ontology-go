@@ -64,6 +64,11 @@ type IcebergQueryRunner interface {
 	QueryDataset(ctx context.Context, req pipeline.RunnerDatasetQueryRequest) (*pipeline.RunnerDatasetQueryResult, error)
 }
 
+// IcebergTimeSeriesRunner abstracts pipeline-runner's vectorized zero-network DuckDB timeseries rollup API.
+type IcebergTimeSeriesRunner interface {
+	TimeSeriesRollupDataset(ctx context.Context, req pipeline.RunnerTimeSeriesRollupRequest) (*pipeline.RunnerTimeSeriesRollupResult, error)
+}
+
 // VirtualTableExecutor serves zero-copy read-only queries (Get, Search, Aggregate) against
 // external PostgreSQL, MySQL, ClickHouse, SQL Server, REST JSON, and hosted Iceberg datasources
 // declared with `datasource.mode: VIRTUAL`.
@@ -1183,7 +1188,11 @@ func (v *VirtualTableExecutor) aggregateMSSQL(ctx context.Context, ont *spec.Com
 }
 
 func (v *VirtualTableExecutor) resolveHostedIcebergDataset(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType) (*IcebergDatasetMeta, string, bool, error) {
-	dsName := strings.TrimSpace(ot.Datasource.Dataset)
+	return v.resolveHostedIcebergDatasetByName(ctx, ont, ot.Datasource.Dataset, ot.Datasource.DatasetBranch)
+}
+
+func (v *VirtualTableExecutor) resolveHostedIcebergDatasetByName(ctx context.Context, ont *spec.CompiledOntology, rawDataset, pinnedBranch string) (*IcebergDatasetMeta, string, bool, error) {
+	dsName := strings.TrimSpace(rawDataset)
 	var meta *IcebergDatasetMeta
 	if v.LookupDataset != nil {
 		var err error
@@ -1218,7 +1227,7 @@ WHERE org_id = $1 AND ontology = $2 AND name = $3`, orgID, ont.APIName, dsName).
 		return nil, "", false, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
 			"hosted iceberg dataset %q not found", dsName)
 	}
-	// Enforce dataset-level CBAC Markings against the caller's markings before querying DuckDB.
+	// Enforce dataset-level dual-mode CBAC Markings against the caller's markings before querying DuckDB.
 	if len(meta.Markings) > 0 {
 		callerMarks, _ := objstore.CallerMarkingsFrom(ctx)
 		if !authz.SatisfiesMarkings(callerMarks, meta.Markings) {
@@ -1228,7 +1237,7 @@ WHERE org_id = $1 AND ontology = $2 AND name = $3`, orgID, ont.APIName, dsName).
 	}
 	// Resolve Iceberg branch: pinned datasetBranch takes precedence; otherwise propagate X-Onto-Branch
 	// with automatic fallback to main when the draft branch has not forked this dataset yet.
-	branch := strings.TrimSpace(ot.Datasource.DatasetBranch)
+	branch := strings.TrimSpace(pinnedBranch)
 	fallback := false
 	if branch == "" {
 		reqBranch := strings.TrimSpace(tenant.BranchFrom(ctx))
@@ -1253,6 +1262,19 @@ func (v *VirtualTableExecutor) icebergRunner() (IcebergQueryRunner, error) {
 	}
 	return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE",
 		"pipeline-runner is not configured for hosted iceberg virtual table queries")
+}
+
+func (v *VirtualTableExecutor) icebergTimeSeriesRunner() (IcebergTimeSeriesRunner, error) {
+	if v != nil && v.Runner != nil {
+		if tsRunner, ok := v.Runner.(IcebergTimeSeriesRunner); ok {
+			return tsRunner, nil
+		}
+	}
+	if rc := pipeline.NewRunnerClientFromEnv(); rc != nil {
+		return rc, nil
+	}
+	return nil, apperr.New(http.StatusServiceUnavailable, "TIMESERIES_SOURCE_UNAVAILABLE",
+		"pipeline-runner is not configured for hosted iceberg timeseries queries")
 }
 
 func (v *VirtualTableExecutor) searchIceberg(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {

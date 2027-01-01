@@ -39,6 +39,8 @@ const (
 	ToolScenarioSweepMaterialize  = "scenario_sweep_materialize"
 	ToolTimeSeriesFormula         = "timeseries_formula"
 	ToolTimeSeriesRollup          = "timeseries_rollup"
+	ToolBatchTimeSeriesPoints     = "batch_timeseries_points"
+	ToolSuggestObjects            = "suggest_objects"
 	ToolTimeSeriesCorrelate       = "timeseries_correlate"
 	ToolTimeSeriesEventsOverlay   = "timeseries_events_overlay"
 	ToolProcessFlowAnalyze        = "process_flow_analyze"
@@ -376,6 +378,45 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
 			}, "series", "steps"),
 			Annotations: readOnly("Evaluate timeseries formula")},
+		{Name: ToolBatchTimeSeriesPoints, Title: "Batch fetch object timeseries points",
+			Description: "Retrieve timeseries telemetry points for up to 100 authorized (objectType, pk, property) items in one vectorized call (supports hosted Iceberg datasets, SQL connectors, HTTP/Functions, and declarative derived formulas).",
+			InputSchema: schema(map[string]any{
+				"items": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"objectType": map[string]any{"type": "string"},
+							"pk":         map[string]any{"type": "string"},
+							"property":   map[string]any{"type": "string"},
+							"from":       map[string]any{"type": "string"},
+							"to":         map[string]any{"type": "string"},
+							"interval":   map[string]any{"type": "string"},
+							"agg":        map[string]any{"type": "string"},
+							"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+						},
+						"required": []string{"objectType", "pk", "property"},
+					},
+				},
+				"from":     map[string]any{"type": "string"},
+				"to":       map[string]any{"type": "string"},
+				"interval": map[string]any{"type": "string"},
+				"agg":      map[string]any{"type": "string"},
+				"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 5000},
+			}, "items"),
+			Annotations: readOnly("Batch fetch timeseries points")},
+		{Name: ToolSuggestObjects, Title: "Autocomplete suggest ontology objects",
+			Description: "Security-trimmed prefix and fuzzy autocomplete across one or more authorized ObjectTypes or an InterfaceType (never leaks redacted or unpermitted fields).",
+			InputSchema: schema(map[string]any{
+				"prefix":        map[string]any{"type": "string", "description": "Non-empty search prefix"},
+				"objectType":    map[string]any{"type": "string", "description": "Optional single ObjectType to scope suggestions"},
+				"objectTypes":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"interfaceType": map[string]any{"type": "string"},
+				"where":         map[string]any{"type": "object"},
+				"fuzzy":         map[string]any{"type": "boolean"},
+				"limit":         map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+			}, "prefix"),
+			Annotations: readOnly("Suggest matching objects")},
 		{Name: ToolTimeSeriesRollup, Title: "Roll up fleet timeseries over an ObjectSet",
 			Description: "Compute zero-persistence federated fleet timeseries percentiles (mean, min, max, p50, p95, count) and optional groupBy cohort comparisons across an authorized ObjectSet (<= 200 visible objects).",
 			InputSchema: schema(map[string]any{

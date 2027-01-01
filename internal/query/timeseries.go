@@ -18,9 +18,11 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // TimeSeriesPoint is one external telemetry data point returned via the federated timeseries protocol.
@@ -57,9 +59,14 @@ type TimeSeriesPointsResult struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-// GetTimeSeriesPoints resolves a `timeseries` pointer property on an authorized object and federates
-// point retrieval + optional downsampling to the declared external connector or read-only FunctionType.
+// GetTimeSeriesPoints resolves a `timeseries` pointer or declarative derived formula property on an
+// authorized object and federates point retrieval + optional downsampling to the declared external
+// connector, hosted Iceberg dataset, or read-only FunctionType.
 func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, propName string, req TimeSeriesPointsRequest) (*TimeSeriesPointsResult, error) {
+	return s.getTimeSeriesPointsInternal(ctx, c, typ, pk, propName, req, map[string]bool{})
+}
+
+func (s *Service) getTimeSeriesPointsInternal(ctx context.Context, c Caller, typ, pk, propName string, req TimeSeriesPointsRequest, visited map[string]bool) (*TimeSeriesPointsResult, error) {
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -77,7 +84,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		return nil, apperr.BadRequest("NOT_A_TIMESERIES_PROPERTY", "property %s.%s has type %s, expected timeseries", typ, propName, prop.Type)
 	}
 
-	// Enforce tenant isolation, OpenFGA object visibility, CBAC Markings, and property redaction.
+	// Enforce tenant isolation, OpenFGA object visibility, CBAC Markings, PBAC purpose, and property redaction.
 	objView, ver, err := s.Get(ctx, c, req.OntologyVersion, typ, pk)
 	if err != nil {
 		return nil, err
@@ -85,6 +92,10 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 	if !authz.PropertyPermittedByMarkings(prop, c.Markings) {
 		return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 			"caller lacks required markings %v for timeseries property %s.%s", prop.Markings, typ, propName)
+	}
+	if !authz.PropertyPermittedByPurpose(prop, c.AuthorizedPurposesForOntology(ont.APIName)) {
+		return nil, apperr.New(http.StatusForbidden, "PURPOSE_REQUIRED",
+			"caller lacks required compliance purpose for timeseries property %s.%s", typ, propName)
 	}
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	if authz.NeedsRedaction(prop, level) {
@@ -105,6 +116,11 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"caller is not permitted to read timeseries property %s.%s", typ, propName)
 		}
+	}
+
+	// Evaluate declarative derived timeseries formula properties recursively using the stateless Quiver pipeline.
+	if prop.IsDerivedTimeSeries() {
+		return s.evalDerivedTimeSeriesProperty(ctx, c, ont, ot, objView, ver, propName, prop, req, visited)
 	}
 
 	seriesID, ptrSource, unit := parseTimeSeriesPointer(objView.Properties[propName], pk, propName, prop.TimeSeries)
@@ -170,8 +186,20 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 	truncated, fetched := false, false // fetched: the source has already done the steps below
 	sourceName := ptrSource
 	tsCfg := prop.TimeSeries
+	seriesCol, tsCol, valCol := tsCfg.EffectiveColumns()
 
 	switch {
+	case tsCfg != nil && strings.TrimSpace(tsCfg.Dataset) != "":
+		sourceName = "dataset:" + strings.TrimSpace(tsCfg.Dataset)
+		var bySID map[string][]TimeSeriesPoint
+		var truncMap map[string]bool
+		bySID, truncMap, err = s.fetchTimeSeriesBatchViaIceberg(ctx, ont, tsCfg, []string{seriesID}, from, to, false, bucket, agg, limit)
+		if err != nil {
+			return nil, err
+		}
+		pts = bySID[seriesID]
+		truncated = truncMap[seriesID]
+		fetched = true
 	case tsCfg != nil && tsCfg.FunctionRef != "":
 		sourceName = "function:" + tsCfg.FunctionRef
 		pts, err = s.fetchTimeSeriesViaFunction(ctx, c, req.OntologyVersion, tsCfg.FunctionRef, typ, pk, propName, seriesID, from, to, interval, agg)
@@ -188,12 +216,12 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		case "timeseries_http", "rest":
 			pts, err = s.fetchTimeSeriesViaHTTP(ctx, tsCfg.Connector, conn, tsCfg.Endpoint, seriesID, from, to, interval, agg)
 		case "postgres":
-			pts, truncated, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesID, from, to, bucket, agg, limit)
+			pts, truncated, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, seriesID, from, to, bucket, agg, limit)
 			fetched = true
 		case "clickhouse":
 			if bucket > 0 && agg != "raw" && agg != "count" {
 				var bySID map[string][]TimeSeriesPoint
-				bySID, err = s.fetchTimeSeriesBatchViaClickHouse(ctx, tsCfg.Connector, conn, tsCfg.Table, []string{seriesID}, from, to.Add(time.Nanosecond), bucket, agg)
+				bySID, err = s.fetchTimeSeriesBatchViaClickHouse(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, []string{seriesID}, from, to.Add(time.Nanosecond), bucket, agg)
 				if err == nil {
 					pts = bySID[seriesID]
 					if truncated = len(pts) > limit; truncated {
@@ -205,6 +233,26 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 				return nil, apperr.New(http.StatusBadRequest, "INVALID_QUERY",
 					"clickhouse timeseries requires a positive interval and agg in avg|min|max|sum|last")
 			}
+		case "mysql":
+			var bySID map[string][]TimeSeriesPoint
+			bySID, err = s.fetchTimeSeriesBatchViaMySQL(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, []string{seriesID}, from, to, false, bucket, agg)
+			if err == nil {
+				pts = bySID[seriesID]
+				if truncated = len(pts) > limit; truncated {
+					pts = pts[len(pts)-limit:]
+				}
+				fetched = true
+			}
+		case "mssql":
+			var bySID map[string][]TimeSeriesPoint
+			bySID, err = s.fetchTimeSeriesBatchViaMSSQL(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, []string{seriesID}, from, to, false, bucket, agg)
+			if err == nil {
+				pts = bySID[seriesID]
+				if truncated = len(pts) > limit; truncated {
+					pts = pts[len(pts)-limit:]
+				}
+				fetched = true
+			}
 		default:
 			return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_CONNECTOR_UNSUPPORTED",
 				"timeseries connector kind %q is not supported", conn.Kind)
@@ -214,7 +262,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		}
 	default:
 		return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_SOURCE_UNCONFIGURED",
-			"timeseries property %s.%s has neither connector nor functionRef configured", typ, propName)
+			"timeseries property %s.%s has neither connector, dataset, formula, nor functionRef configured", typ, propName)
 	}
 
 	if !fetched {
@@ -244,11 +292,241 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 	}, nil
 }
 
+func (s *Service) evalDerivedTimeSeriesProperty(
+	ctx context.Context,
+	c Caller,
+	ont *spec.CompiledOntology,
+	ot *spec.ObjectType,
+	objView *ObjectView,
+	ver int64,
+	propName string,
+	prop *spec.Property,
+	req TimeSeriesPointsRequest,
+	visited map[string]bool,
+) (*TimeSeriesPointsResult, error) {
+	if visited[propName] {
+		return nil, apperr.New(http.StatusInternalServerError, "DERIVED_TIMESERIES_CYCLE",
+			"circular derived timeseries evaluation detected on %s.%s", ot.APIName, propName)
+	}
+	nextVisited := make(map[string]bool, len(visited)+1)
+	for k, v := range visited {
+		nextVisited[k] = v
+	}
+	nextVisited[propName] = true
+
+	formula := prop.TimeSeries.Formula
+	inputs := make(map[string][]TimeSeriesPoint, len(formula.Inputs))
+	units := make(map[string]string, len(formula.Inputs))
+	dims := make(map[string]string, len(formula.Inputs))
+	origins := make(map[string][2]string, len(formula.Inputs))
+
+	interval := strings.TrimSpace(req.Interval)
+	if interval == "" && prop.TimeSeries != nil {
+		interval = prop.TimeSeries.DefaultInterval
+	}
+	agg := strings.ToLower(strings.TrimSpace(req.Agg))
+	if agg == "" {
+		if interval != "" {
+			agg = "avg"
+		} else {
+			agg = "raw"
+		}
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 500
+	}
+	limit = min(limit, 5000)
+
+	for _, in := range formula.Inputs {
+		inReq := TimeSeriesPointsRequest{
+			From:            req.From,
+			To:              req.To,
+			Interval:        interval,
+			Agg:             agg,
+			Limit:           5000,
+			OntologyVersion: req.OntologyVersion,
+		}
+		if strings.TrimSpace(in.Interval) != "" {
+			inReq.Interval = strings.TrimSpace(in.Interval)
+		}
+		if strings.TrimSpace(in.Agg) != "" {
+			inReq.Agg = strings.TrimSpace(in.Agg)
+		}
+		inRes, err := s.getTimeSeriesPointsInternal(ctx, c, ot.APIName, objView.PK, in.Property, inReq, nextVisited)
+		if err != nil {
+			return nil, err
+		}
+		inputs[in.Alias] = inRes.Points
+		if inRes.Unit != "" {
+			units[in.Alias] = inRes.Unit
+		}
+		if inRes.Dimension != "" {
+			dims[in.Alias] = inRes.Dimension
+		}
+		origins[in.Alias] = [2]string{ot.APIName, objView.PK}
+	}
+
+	steps := make([]TimeSeriesFormulaStep, len(formula.Steps))
+	for i, st := range formula.Steps {
+		steps[i] = TimeSeriesFormulaStep{
+			Output:         st.Output,
+			Op:             st.Op,
+			Input:          st.Input,
+			Left:           st.Left,
+			Right:          st.Right,
+			BinaryOp:       st.BinaryOp,
+			Window:         st.Window,
+			Shift:          st.Shift,
+			Sigma:          st.Sigma,
+			ThresholdOp:    st.ThresholdOp,
+			ThresholdValue: st.ThresholdValue,
+			MinDuration:    st.MinDuration,
+			MaxGap:         st.MaxGap,
+			FromUnit:       st.FromUnit,
+			ToUnit:         st.ToUnit,
+			Method:         st.Method,
+			ForecastMethod: st.ForecastMethod,
+			HorizonSteps:   st.HorizonSteps,
+			PeriodSteps:    st.PeriodSteps,
+			Damping:        st.Damping,
+			Alpha:          st.Alpha,
+			Beta:           st.Beta,
+			Gamma:          st.Gamma,
+		}
+	}
+
+	seriesList, err := RunTimeSeriesFormulaPipelineWithUnits(inputs, units, dims, origins, steps)
+	if err != nil {
+		return nil, err
+	}
+
+	targetAlias := strings.TrimSpace(formula.Output)
+	if targetAlias == "" && len(formula.Steps) > 0 {
+		targetAlias = strings.TrimSpace(formula.Steps[len(formula.Steps)-1].Output)
+	}
+	var chosen *TimeSeriesFormulaSeries
+	for i := range seriesList {
+		if seriesList[i].Alias == targetAlias {
+			chosen = &seriesList[i]
+		}
+	}
+	if chosen == nil && len(seriesList) > 0 {
+		chosen = &seriesList[len(seriesList)-1]
+	}
+
+	pts := []TimeSeriesPoint{}
+	unit := prop.TimeSeries.DefaultUnit
+	dimension := ""
+	if prop.ValueType != "" {
+		if vt := ont.ValueTypes[prop.ValueType]; vt != nil {
+			dimension = vt.Dimension
+			if unit == "" && vt.Unit != "" {
+				unit = vt.Unit
+			}
+		}
+	}
+	if chosen != nil {
+		pts = make([]TimeSeriesPoint, len(chosen.Points))
+		for i, fp := range chosen.Points {
+			pts[i] = TimeSeriesPoint{Timestamp: fp.Timestamp.UTC(), Value: roundPoint(fp.Value)}
+		}
+		if chosen.Unit != "" {
+			unit = chosen.Unit
+		}
+		if chosen.Dimension != "" {
+			dimension = chosen.Dimension
+		}
+	}
+	if dimension == "" && unit != "" {
+		if d, ok := spec.DimensionOfUnit(unit); ok {
+			dimension = d
+		}
+	}
+	truncated := false
+	if len(pts) > limit {
+		truncated = true
+		pts = pts[len(pts)-limit:]
+	}
+
+	return &TimeSeriesPointsResult{
+		ObjectType:      ot.APIName,
+		PK:              objView.PK,
+		Property:        propName,
+		SeriesID:        objView.PK + ":" + propName,
+		Source:          "formula:" + propName,
+		Unit:            unit,
+		Dimension:       dimension,
+		Interval:        interval,
+		Agg:             agg,
+		OntologyVersion: ver,
+		Points:          pts,
+		Truncated:       truncated,
+	}, nil
+}
+
+func (s *Service) fetchTimeSeriesBatchViaIceberg(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	tsCfg *spec.TimeSeriesConfig,
+	seriesIDs []string,
+	from, to time.Time,
+	toExclusive bool,
+	bucket time.Duration,
+	agg string,
+	limitPerSeries int,
+) (map[string][]TimeSeriesPoint, map[string]bool, error) {
+	vexec := s.virtualExec()
+	meta, branch, fallback, err := vexec.resolveHostedIcebergDatasetByName(ctx, ont, tsCfg.Dataset, tsCfg.DatasetBranch)
+	if err != nil {
+		return nil, nil, err
+	}
+	runner, err := vexec.icebergTimeSeriesRunner()
+	if err != nil {
+		return nil, nil, err
+	}
+	seriesCol, tsCol, valCol := tsCfg.EffectiveColumns()
+	res, err := runner.TimeSeriesRollupDataset(ctx, pipeline.RunnerTimeSeriesRollupRequest{
+		OrgID:           tenant.OrgFrom(ctx),
+		Ontology:        ont.APIName,
+		Namespace:       meta.CatalogNamespace,
+		Dataset:         strings.TrimSpace(tsCfg.Dataset),
+		Branch:          branch,
+		FallbackToMain:  fallback,
+		SeriesIDColumn:  seriesCol,
+		TimestampColumn: tsCol,
+		ValueColumn:     valCol,
+		SeriesIDs:       seriesIDs,
+		From:            from.UTC().Format(time.RFC3339Nano),
+		To:              to.UTC().Format(time.RFC3339Nano),
+		ToExclusive:     toExclusive,
+		BucketSeconds:   int64(bucket.Seconds()),
+		Agg:             agg,
+		LimitPerSeries:  limitPerSeries,
+	})
+	if err != nil {
+		return nil, nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "hosted iceberg timeseries query on %q: %v", tsCfg.Dataset, err).Wrap(err)
+	}
+	out := make(map[string][]TimeSeriesPoint, len(res.Series))
+	for sid, rpts := range res.Series {
+		pts := make([]TimeSeriesPoint, len(rpts))
+		for i, rp := range rpts {
+			pts[i] = TimeSeriesPoint{Timestamp: rp.Timestamp.UTC(), Value: rp.Value}
+		}
+		out[sid] = pts
+	}
+	return out, res.Truncated, nil
+}
+
 func parseTimeSeriesPointer(raw any, pk, propName string, cfg *spec.TimeSeriesConfig) (seriesID, source, unit string) {
 	if cfg != nil {
 		unit = cfg.DefaultUnit
 		source = cfg.Connector
-		if source == "" && cfg.FunctionRef != "" {
+		if source == "" && cfg.Dataset != "" {
+			source = "dataset:" + cfg.Dataset
+		} else if source == "" && cfg.Formula != nil {
+			source = "formula:" + propName
+		} else if source == "" && cfg.FunctionRef != "" {
 			source = "function:" + cfg.FunctionRef
 		}
 	}
@@ -344,7 +622,7 @@ func (s *Service) fetchTimeSeriesViaFunction(ctx context.Context, c Caller, vers
 
 // fetchTimeSeriesViaPG reads the most recent limit points of the range, or of its buckets when bucket is set. The
 // database aggregates the whole range, in the buckets downsamplePoints makes.
-func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesID string,
+func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesCol, tsCol, valCol, seriesID string,
 	from, to time.Time, bucket time.Duration, agg string, limit int) (pts []TimeSeriesPoint, truncated bool, err error) {
 	if strings.TrimSpace(table) == "" {
 		return nil, false, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "postgres timeseries source requires table name")
@@ -357,19 +635,25 @@ func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn s
 		return nil, false, err
 	}
 	b := &virtualSQLBuilder{dialect: dialectPG}
-	source := fmt.Sprintf(`FROM %s WHERE series_id = %s AND ts >= %s AND ts <= %s AND value IS NOT NULL`,
-		b.tableIdent(table), b.arg(seriesID), b.arg(from), b.arg(to))
-	query := `SELECT ts, value::float8, 1::bigint ` + source
+	sidQ, tsQ, valQ := b.ident(seriesCol), b.ident(tsCol), b.ident(valCol)
+	source := fmt.Sprintf(`FROM %s WHERE %s = %s AND %s >= %s AND %s <= %s AND %s IS NOT NULL`,
+		b.tableIdent(table), sidQ, b.arg(seriesID), tsQ, b.arg(from), tsQ, b.arg(to), valQ)
+	query := fmt.Sprintf(`SELECT %s, (%s)::float8, 1::bigint %s`, tsQ, valQ, source)
 	if bucket > 0 {
 		// time.Time.Truncate counts from the year 1 in UTC. The offset in the literal is for timestamptz columns;
 		// timestamp columns are read as UTC and ignore it.
-		start := fmt.Sprintf(`date_bin(%s::bigint * interval '1 microsecond', ts, '0001-01-01 00:00:00+00')`, b.arg(bucket.Microseconds()))
+		start := fmt.Sprintf(`date_bin(%s::bigint * interval '1 microsecond', %s, '0001-01-01 00:00:00+00')`, b.arg(bucket.Microseconds()), tsQ)
 		switch agg {
 		case "last":
-			query = fmt.Sprintf(`SELECT DISTINCT ON (bucket) bucket, value, 1::bigint FROM (SELECT %s AS bucket, ts, value::float8 %s) p ORDER BY bucket DESC, ts DESC`, start, source)
+			query = fmt.Sprintf(`SELECT DISTINCT ON (bucket) bucket, value, 1::bigint FROM (SELECT %s AS bucket, %s AS ts, (%s)::float8 AS value %s) p ORDER BY bucket DESC, ts DESC`, start, tsQ, valQ, source)
 		default:
-			value := map[string]string{"avg": "sum(value::float8)", "sum": "sum(value::float8)", "min": "min(value::float8)",
-				"max": "max(value::float8)", "count": "count(*)::float8"}[agg]
+			value := map[string]string{
+				"avg":   fmt.Sprintf("sum((%s)::float8)", valQ),
+				"sum":   fmt.Sprintf("sum((%s)::float8)", valQ),
+				"min":   fmt.Sprintf("min((%s)::float8)", valQ),
+				"max":   fmt.Sprintf("max((%s)::float8)", valQ),
+				"count": "count(*)::float8",
+			}[agg]
 			query = fmt.Sprintf(`SELECT %s AS ts, %s, count(*) %s GROUP BY 1`, start, value, source)
 		}
 	}

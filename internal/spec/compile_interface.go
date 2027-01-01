@@ -72,7 +72,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		if e.val.Kind == yaml.ScalarNode {
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "renderHints", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "sunsetAt", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "mediaConstraint", "sensitivity", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -83,7 +83,7 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 			SunsetAt: strings.TrimSpace(rp.SunsetAt),
 			Aliases:  normalizeAliases(rp.Aliases), AIHints: strings.TrimSpace(rp.AIHints),
 			Required: rp.Required, ValueType: rp.ValueType,
-			Constraints: rp.Constraints, MediaConstraint: rp.MediaConstraint, Sensitivity: Sensitivity(rp.Sensitivity), RenderHints: rp.RenderHints, Pos: posOf(f, e.key)}
+			Constraints: rp.Constraints, MediaConstraint: rp.MediaConstraint, Sensitivity: Sensitivity(rp.Sensitivity), RenderHints: rp.RenderHints, TimeSeries: rp.TimeSeries, Pos: posOf(f, e.key)}
 		if !prop.Status.Valid() {
 			c.errf("OT034", fieldPos(f, e.val, "status"), pp+".status", "interface property status must be EXPERIMENTAL, ACTIVE, or DEPRECATED; got %q", rp.Status)
 		}

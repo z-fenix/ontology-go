@@ -1,11 +1,13 @@
-import { Download, FileSpreadsheet } from "lucide-react";
+import { Download, FileSpreadsheet, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ApiError,
+  downloadExportJobFile,
   exportObjectSetFile,
   exportObjectTypeFile,
   exportSavedObjectSetFile,
+  getExportJob,
   type SessionConfig,
 } from "../api";
 import {
@@ -20,7 +22,7 @@ import {
   useToast,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
-import type { GovernedExportFormat, GovernedExportResult } from "../types";
+import type { GovernedExportFormat, GovernedExportJob, GovernedExportResult } from "../types";
 
 export interface GovernedExportModalProps {
   open: boolean;
@@ -59,37 +61,86 @@ export function GovernedExportModal({
   const { toast } = useToast();
 
   const [format, setFormat] = useState<GovernedExportFormat>("csv");
+  const [asyncStream, setAsyncStream] = useState<boolean>(false);
   const [maxRows, setMaxRows] = useState<string>("5000");
   const [justification, setJustification] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [needs428, setNeeds428] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [result, setResult] = useState<GovernedExportResult | null>(null);
+  const [asyncJob, setAsyncJob] = useState<GovernedExportJob | null>(null);
+  const [downloadingAsync, setDownloadingAsync] = useState<boolean>(false);
 
   useEffect(() => {
     if (open) {
       setErrorMsg("");
       setNeeds428(false);
       setResult(null);
+      setAsyncJob(null);
     }
   }, [open]);
+
+  const refreshAsyncJob = async (jobId: string) => {
+    try {
+      const updated = await getExportJob(session, jobId);
+      setAsyncJob(updated);
+    } catch {
+      // keep current state on transient poll error
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !asyncJob || asyncJob.status !== "RUNNING") return;
+    const timer = window.setInterval(() => {
+      void refreshAsyncJob(asyncJob.id);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [open, asyncJob?.id, asyncJob?.status]);
+
+  const handleDownloadAsync = async () => {
+    if (!asyncJob) return;
+    setDownloadingAsync(true);
+    setErrorMsg("");
+    try {
+      const res = await downloadExportJobFile(
+        session,
+        asyncJob.id,
+        `${asyncJob.objectType || "export"}_${asyncJob.id}.${asyncJob.format}`,
+      );
+      if (res.blob && res.filename) {
+        triggerBlobDownload(res.blob, res.filename);
+        toast(t("governedExport.toastDownloaded", { count: asyncJob.rowCount || asyncJob.processedRows || 0 }), {
+          tone: "success",
+        });
+      }
+    } catch (e) {
+      setErrorMsg(translateApiError(e, t));
+    } finally {
+      setDownloadingAsync(false);
+    }
+  };
 
   const handleExport = async () => {
     setBusy(true);
     setErrorMsg("");
     setResult(null);
+    setAsyncJob(null);
     try {
-      const parsedMax = Math.max(1, Math.min(50000, parseInt(maxRows, 10) || 5000));
+      const rowCeiling = asyncStream ? 5000000 : 50000;
+      const parsedMax = Math.max(1, Math.min(rowCeiling, parseInt(maxRows, 10) || 5000));
+      const exportMode = asyncStream ? "async_stream" : "sync";
       let res: GovernedExportResult;
       if (savedObjectSetId) {
         res = await exportSavedObjectSetFile(session, savedObjectSetId, {
           format,
+          mode: exportMode,
           maxRows: parsedMax,
           justification: justification.trim() || undefined,
         });
       } else if (objectSet) {
         res = await exportObjectSetFile(session, {
           format,
+          mode: exportMode,
           objectSet,
           maxRows: parsedMax,
           justification: justification.trim() || undefined,
@@ -97,6 +148,7 @@ export function GovernedExportModal({
       } else if (objectType) {
         res = await exportObjectTypeFile(session, objectType, {
           format,
+          mode: exportMode,
           where,
           maxRows: parsedMax,
           justification: justification.trim() || undefined,
@@ -107,7 +159,9 @@ export function GovernedExportModal({
 
       setNeeds428(false);
       setResult(res);
-      if (res.mode === "DOWNLOADED" && res.blob && res.filename) {
+      if (res.mode === "ASYNC_RUNNING" && res.job) {
+        setAsyncJob(res.job);
+      } else if (res.mode === "DOWNLOADED" && res.blob && res.filename) {
         triggerBlobDownload(res.blob, res.filename);
         toast(t("governedExport.toastDownloaded", { count: res.rowCount ?? 0 }), { tone: "success" });
       } else if (res.mode === "PENDING_APPROVAL") {
@@ -173,13 +227,40 @@ export function GovernedExportModal({
               className="w-full font-mono"
               type="number"
               min={1}
-              max={50000}
+              max={asyncStream ? 5000000 : 50000}
               value={maxRows}
               onChange={(e) => setMaxRows(e.target.value)}
               data-testid="governed-export-max-rows"
             />
           </div>
         </div>
+
+        <label
+          className="flex items-start gap-2 rounded-md border p-2.5 cursor-pointer text-[12px]"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+        >
+          <input
+            type="checkbox"
+            checked={asyncStream}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setAsyncStream(checked);
+              if (checked && (parseInt(maxRows, 10) || 0) <= 50000) {
+                setMaxRows("1000000");
+              }
+            }}
+            className="mt-0.5"
+            data-testid="export-async-stream-toggle"
+          />
+          <span className="flex flex-col gap-0.5">
+            <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+              {t("timeseriesSpatialSuggestExports.exportAsyncToggle")}
+            </span>
+            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {t("timeseriesSpatialSuggestExports.exportAsyncHint")}
+            </span>
+          </span>
+        </label>
 
         {format === "parquet" && (
           <Callout tone="info">
@@ -225,6 +306,63 @@ export function GovernedExportModal({
                   {t("governedExport.redactedNotice", { columns: result.redactedColumns.join(", ") })}
                 </div>
               )}
+            </div>
+          </Callout>
+        )}
+
+        {asyncJob && (
+          <Callout tone={asyncJob.status === "FAILED" ? "danger" : asyncJob.status === "COMPLETED" ? "success" : "info"}>
+            <div className="flex flex-col gap-2 text-[12px]" data-testid="export-async-progress">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {asyncJob.status === "COMPLETED"
+                    ? t("timeseriesSpatialSuggestExports.exportAsyncCompletedTitle")
+                    : asyncJob.status === "FAILED"
+                      ? t("timeseriesSpatialSuggestExports.exportAsyncFailedTitle")
+                      : t("timeseriesSpatialSuggestExports.exportAsyncRunningTitle")}
+                </span>
+                <Badge tone={asyncJob.status === "COMPLETED" ? "green" : asyncJob.status === "FAILED" ? "red" : "blue"} mono>
+                  {asyncJob.status}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+                <span>
+                  {t("timeseriesSpatialSuggestExports.exportAsyncProgress", {
+                    processed: (asyncJob.processedRows ?? asyncJob.rowCount ?? 0).toLocaleString(),
+                  })}
+                </span>
+                {(asyncJob.byteSize ?? 0) > 0 && (
+                  <span>
+                    {t("timeseriesSpatialSuggestExports.exportAsyncBytes", {
+                      bytes: `${((asyncJob.byteSize ?? 0) / 1024).toFixed(1)} KB`,
+                    })}
+                  </span>
+                )}
+              </div>
+              {asyncJob.errorSummary && <div className="text-[11px]">{asyncJob.errorSummary}</div>}
+              <div className="flex items-center gap-2 pt-0.5">
+                {asyncJob.status === "RUNNING" && (
+                  <Button
+                    size="xs"
+                    icon={<RefreshCw size={11} />}
+                    onClick={() => void refreshAsyncJob(asyncJob.id)}
+                  >
+                    {t("timeseriesSpatialSuggestExports.exportAsyncRefreshBtn")}
+                  </Button>
+                )}
+                {asyncJob.status === "COMPLETED" && (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Download size={11} />}
+                    loading={downloadingAsync}
+                    onClick={() => void handleDownloadAsync()}
+                    data-testid="export-async-download-btn"
+                  >
+                    {t("timeseriesSpatialSuggestExports.exportAsyncDownloadBtn")}
+                  </Button>
+                )}
+              </div>
             </div>
           </Callout>
         )}

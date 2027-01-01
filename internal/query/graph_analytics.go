@@ -1012,8 +1012,296 @@ func matchEdgeWhereSecurityTrimmed(lt *spec.LinkType, v *ObjectView, w *objstore
 	})
 }
 
+// MotifSQLMatcher is the optional single-SQL multi-hop motif pushdown interface implemented by *objstore.Store.
+type MotifSQLMatcher interface {
+	MatchMotifsSQL(ctx context.Context, ont *spec.CompiledOntology, q objstore.MotifSQLQuery) ([]objstore.MotifSQLPathRow, bool, error)
+}
+
+func (s *Service) tryMatchGraphMotifsSQL(
+	ctx context.Context,
+	c Caller,
+	ont *spec.CompiledOntology,
+	req GraphMotifRequest,
+	resolved []resolvedMotifHop,
+	limit int,
+) (*GraphMotifResult, bool, error) {
+	matcher, ok := s.storeFor(ctx).(MotifSQLMatcher)
+	if !ok {
+		return nil, false, nil
+	}
+	// Verify every participating ObjectType, LinkType, and ViaObjectType is local and materialized in PG.
+	startType := strings.TrimSpace(req.Hops[0].FromType)
+	startOT := ont.ObjectTypes[startType]
+	if startOT == nil || !startOT.HasMaterializedTable() {
+		return nil, false, nil
+	}
+	typeSet := map[string]bool{startType: true}
+	var allQueryFields []objstore.QueryField
+	if req.StartWhere != nil {
+		if qf, qerr := objstore.QueryFields(ont, startType, req.StartWhere, nil); qerr == nil {
+			allQueryFields = append(allQueryFields, qf...)
+		}
+	}
+	// Cap Cartesian expansion across multi-traversal hops (e.g. direction=ANY) to 16 branches.
+	combos := 1
+	for _, rh := range resolved {
+		if !rh.toOT.HasMaterializedTable() || len(rh.traverses) == 0 {
+			return nil, false, nil
+		}
+		combos *= len(rh.traverses)
+		if combos > 16 {
+			return nil, false, nil
+		}
+		typeSet[rh.toOT.APIName] = true
+		for _, tr := range rh.traverses {
+			lt := ont.LinkTypes[tr.linkType]
+			if lt == nil || lt.IsCrossOntology() || lt.IsVirtual() {
+				return nil, false, nil
+			}
+			if lt.ViaObjectType != nil {
+				viaOT := ont.ObjectTypes[lt.ViaObjectType.ObjectType]
+				if viaOT == nil || !viaOT.HasMaterializedTable() {
+					return nil, false, nil
+				}
+				typeSet[viaOT.APIName] = true
+			}
+		}
+		if rh.hop.NodeWhere != nil {
+			if qf, qerr := objstore.QueryFields(ont, rh.toOT.APIName, rh.hop.NodeWhere, nil); qerr == nil {
+				allQueryFields = append(allQueryFields, qf...)
+			}
+		}
+	}
+
+	typesList := make([]string, 0, len(typeSet))
+	for t := range typeSet {
+		ot := ont.ObjectTypes[t]
+		if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
+			return nil, true, err
+		}
+		typesList = append(typesList, t)
+	}
+	sort.Strings(typesList)
+
+	// Resolve caller visibility (OpenFGA + field scopes) across all participating types.
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, allQueryFields)
+	if err != nil {
+		return nil, true, err
+	}
+	visMap, _, err := s.resolveTypesVisMap(ctx, c, ont, typesList, extraVis)
+	if err != nil {
+		return nil, true, err
+	}
+
+	// Resolve optional seed PK restriction.
+	var seedPKs []string
+	if len(req.Seeds) > 0 || req.ObjectSet != nil {
+		rawKeys, _, serr := s.resolveSubgraphSeeds(ctx, c, ont, req.OntologyVersion, req.Seeds, req.ObjectSet, MaxSubgraphNodes)
+		if serr != nil {
+			return nil, true, serr
+		}
+		for _, k := range rawKeys {
+			if k.typ == startType {
+				seedPKs = append(seedPKs, k.pk)
+			}
+		}
+		if len(seedPKs) == 0 {
+			scenarioID := ""
+			if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
+				scenarioID = ov.ScenarioID
+			}
+			return &GraphMotifResult{
+				OntologyVersion: ont.Version,
+				ScenarioID:      scenarioID,
+				MatchCount:      0,
+				Paths:           []GraphMotifMatch{},
+			}, true, nil
+		}
+	}
+
+	// Expand hop traversal combinations (usually 1 combination; >1 only for direction=ANY).
+	type branchSpec struct {
+		traverses []linkTraversal
+	}
+	branches := []branchSpec{{}}
+	for _, rh := range resolved {
+		var next []branchSpec
+		for _, b := range branches {
+			for _, tr := range rh.traverses {
+				cp := slices.Clone(b.traverses)
+				cp = append(cp, tr)
+				next = append(next, branchSpec{traverses: cp})
+			}
+		}
+		branches = next
+	}
+
+	type rawPathMatch struct {
+		pks       []string
+		traverses []linkTraversal
+	}
+	var allMatches []rawPathMatch
+	seenPath := map[string]bool{}
+	truncated := false
+
+	for _, br := range branches {
+		sqlHops := make([]objstore.MotifSQLHop, len(resolved))
+		for i, rh := range resolved {
+			sqlHops[i] = objstore.MotifSQLHop{
+				FromType:  strings.TrimSpace(rh.hop.FromType),
+				ToType:    rh.toOT.APIName,
+				NavName:   br.traverses[i].navName,
+				LinkType:  br.traverses[i].linkType,
+				NodeWhere: rh.hop.NodeWhere,
+				EdgeWhere: rh.hop.EdgeWhere,
+			}
+		}
+		rows, trunc, qerr := matcher.MatchMotifsSQL(ctx, ont, objstore.MotifSQLQuery{
+			StartType:   startType,
+			SeedPKs:     seedPKs,
+			StartWhere:  req.StartWhere,
+			Hops:        sqlHops,
+			AllowCycles: req.AllowCycles,
+			Limit:       limit,
+			Vis:         visMap,
+		})
+		if qerr != nil {
+			return nil, true, queryErr(qerr)
+		}
+		if trunc {
+			truncated = true
+		}
+		for _, row := range rows {
+			sigParts := make([]string, 0, len(row.PKs)+len(br.traverses))
+			sigParts = append(sigParts, row.PKs...)
+			for _, tr := range br.traverses {
+				sigParts = append(sigParts, tr.linkType+":"+tr.navName)
+			}
+			sig := strings.Join(sigParts, "\x00")
+			if seenPath[sig] {
+				continue
+			}
+			seenPath[sig] = true
+			allMatches = append(allMatches, rawPathMatch{pks: row.PKs, traverses: br.traverses})
+		}
+	}
+	sort.Slice(allMatches, func(i, j int) bool {
+		a, b := allMatches[i].pks, allMatches[j].pks
+		for k := 0; k < len(a) && k < len(b); k++ {
+			if a[k] != b[k] {
+				return a[k] < b[k]
+			}
+		}
+		return len(a) < len(b)
+	})
+	if len(allMatches) > limit {
+		truncated = true
+		allMatches = allMatches[:limit]
+	}
+
+	// Batch-hydrate all distinct matched objects with full property redaction & cell masking.
+	nodeTypes := make([]string, len(resolved)+1)
+	nodeTypes[0] = startType
+	for i, rh := range resolved {
+		nodeTypes[i+1] = rh.toOT.APIName
+	}
+	pksByType := map[string][]string{}
+	seenRef := map[graphNodeKey]bool{}
+	for _, m := range allMatches {
+		for idx, pk := range m.pks {
+			k := graphNodeKey{typ: nodeTypes[idx], pk: pk}
+			if !seenRef[k] {
+				seenRef[k] = true
+				pksByType[k.typ] = append(pksByType[k.typ], pk)
+			}
+		}
+	}
+	hydrated := make(map[graphNodeKey]*ObjectView, len(seenRef))
+	for typ, pks := range pksByType {
+		ot := ont.ObjectTypes[typ]
+		found, gerr := s.getObjects(ctx, ont, ot, pks, visMap)
+		if gerr != nil {
+			return nil, true, queryErr(gerr)
+		}
+		objs := make([]*objstore.Object, 0, len(found))
+		for _, o := range found {
+			objs = append(objs, o)
+		}
+		vs, verr := s.views(ctx, c, ont, objs)
+		if verr != nil {
+			return nil, true, verr
+		}
+		for i := range vs {
+			v := vs[i]
+			hydrated[graphNodeKey{typ: typ, pk: v.PK}] = &v
+		}
+	}
+
+	nodeFromView := func(typ string, v *ObjectView) GraphPathNode {
+		ot := ont.ObjectTypes[typ]
+		return GraphPathNode{
+			ObjectType: typ,
+			PK:         v.PK,
+			Title:      objectTitle(ot, v.Properties, v.PK),
+			Properties: v.Properties,
+			Redacted:   v.Redacted,
+			Markings:   v.Markings,
+		}
+	}
+
+	paths := make([]GraphMotifMatch, 0, len(allMatches))
+	uniqueEdges := map[graphEdgeKey]bool{}
+	for _, m := range allMatches {
+		nodes := make([]GraphPathNode, len(m.pks))
+		okPath := true
+		for idx, pk := range m.pks {
+			v := hydrated[graphNodeKey{typ: nodeTypes[idx], pk: pk}]
+			if v == nil {
+				okPath = false
+				break
+			}
+			nodes[idx] = nodeFromView(nodeTypes[idx], v)
+		}
+		if !okPath {
+			continue
+		}
+		edges := make([]GraphPathEdge, len(m.traverses))
+		for i, tr := range m.traverses {
+			edges[i] = GraphPathEdge{
+				FromObjectType: nodeTypes[i],
+				FromPK:         m.pks[i],
+				ToObjectType:   nodeTypes[i+1],
+				ToPK:           m.pks[i+1],
+				LinkType:       tr.linkType,
+				NavName:        tr.navName,
+			}
+			uniqueEdges[graphEdgeKey{
+				fromTyp: nodeTypes[i], fromPK: m.pks[i],
+				toTyp: nodeTypes[i+1], toPK: m.pks[i+1],
+				linkType: tr.linkType,
+			}] = true
+		}
+		paths = append(paths, GraphMotifMatch{Nodes: nodes, Edges: edges})
+	}
+
+	scenarioID := ""
+	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
+		scenarioID = ov.ScenarioID
+	}
+	return &GraphMotifResult{
+		OntologyVersion: ont.Version,
+		ScenarioID:      scenarioID,
+		MatchCount:      len(paths),
+		Truncated:       truncated,
+		ExploredNodes:   len(hydrated),
+		ExploredEdges:   len(uniqueEdges),
+		Paths:           paths,
+	}, true, nil
+}
+
 // MatchGraphMotifs finds all security-trimmed multi-hop instance paths matching an ordered typed motif
-// (up to MaxMotifHops=5 hops), enforcing field redaction, cell masking, and strict subgraph caps.
+// (up to MaxMotifHops=5 hops), pushing materialized motifs down into a single parameterized PostgreSQL
+// multi-hop JOIN query and falling back to bounded DFS only for virtual/cross-ontology hops.
 func (s *Service) MatchGraphMotifs(ctx context.Context, c Caller, req GraphMotifRequest) (*GraphMotifResult, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	if len(req.Hops) == 0 {
@@ -1092,6 +1380,13 @@ func (s *Service) MatchGraphMotifs(ctx context.Context, c Caller, req GraphMotif
 		if _, ferr := s.checkFieldsWithScope(ctx, c, ont, checkedFields); ferr != nil {
 			return nil, ferr
 		}
+	}
+
+	// Fast path: push fully materialized motifs down into PostgreSQL multi-hop JOIN SQL
+	// (no 10,000-node in-memory BFS cap; automatically enforces RLS, dual-mode Markings,
+	// RestrictedView, OpenFGA VisMap, CoW Scenario overlays, and cycle avoidance).
+	if sqlRes, handled, serr := s.tryMatchGraphMotifsSQL(ctx, c, ont, req, resolved, limit); handled {
+		return sqlRes, serr
 	}
 
 	// Collect hop-0 candidate nodes.

@@ -289,8 +289,8 @@ func computeFleetRollupBuckets(perObjectSeries [][]TimeSeriesPoint, metrics []st
 	return out, truncated
 }
 
-// compilePGBatchRollupSQL constructs one parameterized PostgreSQL batch query over seriesIDs for [from, to).
-func compilePGBatchRollupSQL(table string, seriesIDs []string, from, to time.Time, bucket time.Duration, perObjectAgg string) (string, []any, error) {
+// compilePGBatchRollupSQL constructs one parameterized PostgreSQL batch query over seriesIDs for [from, to) or [from, to].
+func compilePGBatchRollupSQL(table, seriesCol, tsCol, valCol string, seriesIDs []string, from, to time.Time, toExclusive bool, bucket time.Duration, perObjectAgg string) (string, []any, error) {
 	if strings.TrimSpace(table) == "" {
 		return "", nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "postgres timeseries source requires table name")
 	}
@@ -298,31 +298,41 @@ func compilePGBatchRollupSQL(table string, seriesIDs []string, from, to time.Tim
 		return "", nil, apperr.BadRequest("INVALID_QUERY", "timeseries interval %s is finer than PostgreSQL microsecond precision", bucket)
 	}
 	b := &virtualSQLBuilder{dialect: dialectPG}
-	bucketExpr := fmt.Sprintf(`date_bin(%s::bigint * interval '1 microsecond', ts, '0001-01-01 00:00:00+00')`, b.arg(bucket.Microseconds()))
-	where := fmt.Sprintf(`FROM %s WHERE series_id = ANY(%s::text[]) AND ts >= %s AND ts < %s AND value IS NOT NULL`,
-		b.tableIdent(table), b.arg(seriesIDs), b.arg(from.UTC()), b.arg(to.UTC()))
+	sidQ, tsQ, valQ := b.ident(seriesCol), b.ident(tsCol), b.ident(valCol)
+	toOp := "<="
+	if toExclusive {
+		toOp = "<"
+	}
+	where := fmt.Sprintf(`FROM %s WHERE %s = ANY(%s::text[]) AND %s >= %s AND %s %s %s AND %s IS NOT NULL`,
+		b.tableIdent(table), sidQ, b.arg(seriesIDs), tsQ, b.arg(from.UTC()), tsQ, toOp, b.arg(to.UTC()), valQ)
+	if bucket == 0 || perObjectAgg == "raw" {
+		sqlStr := fmt.Sprintf(`SELECT %s, %s, (%s)::float8 %s ORDER BY %s ASC, %s ASC`, sidQ, tsQ, valQ, where, sidQ, tsQ)
+		return sqlStr, b.args, nil
+	}
+	bucketExpr := fmt.Sprintf(`date_bin(%s::bigint * interval '1 microsecond', %s, '0001-01-01 00:00:00+00')`, b.arg(bucket.Microseconds()), tsQ)
 	if perObjectAgg == "last" {
 		sqlStr := fmt.Sprintf(
-			`SELECT DISTINCT ON (series_id, bucket) series_id, bucket, value::float8 FROM (SELECT series_id, %s AS bucket, ts, value::float8 AS value %s) p ORDER BY series_id, bucket ASC, ts DESC`,
-			bucketExpr, where,
+			`SELECT DISTINCT ON (sid, bucket) sid, bucket, value::float8 FROM (SELECT %s AS sid, %s AS bucket, %s AS ts, (%s)::float8 AS value %s) p ORDER BY sid, bucket ASC, ts DESC`,
+			sidQ, bucketExpr, tsQ, valQ, where,
 		)
 		return sqlStr, b.args, nil
 	}
 	aggExpr := map[string]string{
-		"avg": "avg(value::float8)",
-		"min": "min(value::float8)",
-		"max": "max(value::float8)",
-		"sum": "sum(value::float8)",
+		"avg":   fmt.Sprintf("avg((%s)::float8)", valQ),
+		"min":   fmt.Sprintf("min((%s)::float8)", valQ),
+		"max":   fmt.Sprintf("max((%s)::float8)", valQ),
+		"sum":   fmt.Sprintf("sum((%s)::float8)", valQ),
+		"count": "count(*)::float8",
 	}[perObjectAgg]
 	sqlStr := fmt.Sprintf(
-		`SELECT series_id, %s AS bucket, %s AS val %s GROUP BY series_id, bucket ORDER BY bucket ASC`,
-		bucketExpr, aggExpr, where,
+		`SELECT %s AS sid, %s AS bucket, %s AS val %s GROUP BY 1, 2 ORDER BY 2 ASC`,
+		sidQ, bucketExpr, aggExpr, where,
 	)
 	return sqlStr, b.args, nil
 }
 
 // compileClickHouseBatchRollupSQL constructs one parameterized ClickHouse batch query over seriesIDs for [from, to).
-func compileClickHouseBatchRollupSQL(table string, seriesIDs []string, from, to time.Time, bucket time.Duration, perObjectAgg string) (string, []any, error) {
+func compileClickHouseBatchRollupSQL(table, seriesCol, tsCol, valCol string, seriesIDs []string, from, to time.Time, bucket time.Duration, perObjectAgg string) (string, []any, error) {
 	if strings.TrimSpace(table) == "" {
 		return "", nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "clickhouse timeseries source requires table name")
 	}
@@ -331,6 +341,7 @@ func compileClickHouseBatchRollupSQL(table string, seriesIDs []string, from, to 
 		return "", nil, apperr.BadRequest("INVALID_QUERY", "clickhouse timeseries interval must be at least 1s")
 	}
 	b := &virtualSQLBuilder{dialect: dialectClickHouse}
+	sidQ, tsQ, valQ := b.ident(seriesCol), b.ident(tsCol), b.ident(valCol)
 	placeholders := make([]string, len(seriesIDs))
 	for i, sid := range seriesIDs {
 		placeholders[i] = b.arg(sid)
@@ -338,22 +349,128 @@ func compileClickHouseBatchRollupSQL(table string, seriesIDs []string, from, to 
 	fromArg := b.arg(from.UTC())
 	toArg := b.arg(to.UTC())
 	aggExpr := map[string]string{
-		"avg":  "avg(toFloat64(value))",
-		"min":  "min(toFloat64(value))",
-		"max":  "max(toFloat64(value))",
-		"sum":  "sum(toFloat64(value))",
-		"last": "argMax(toFloat64(value), ts)",
+		"avg":  fmt.Sprintf("avg(toFloat64(%s))", valQ),
+		"min":  fmt.Sprintf("min(toFloat64(%s))", valQ),
+		"max":  fmt.Sprintf("max(toFloat64(%s))", valQ),
+		"sum":  fmt.Sprintf("sum(toFloat64(%s))", valQ),
+		"last": fmt.Sprintf("argMax(toFloat64(%s), %s)", valQ, tsQ),
 	}[perObjectAgg]
 	sqlStr := fmt.Sprintf(
-		`SELECT series_id, toStartOfInterval(ts, INTERVAL %d SECOND) AS bucket, %s AS val FROM %s WHERE series_id IN (%s) AND ts >= %s AND ts < %s AND isNotNull(value) GROUP BY series_id, bucket ORDER BY bucket ASC`,
-		sec, aggExpr, b.tableIdent(table), strings.Join(placeholders, ", "), fromArg, toArg,
+		`SELECT %s, toStartOfInterval(%s, INTERVAL %d SECOND) AS bucket, %s AS val FROM %s WHERE %s IN (%s) AND %s >= %s AND %s < %s AND isNotNull(%s) GROUP BY %s, bucket ORDER BY bucket ASC`,
+		sidQ, tsQ, sec, aggExpr, b.tableIdent(table), sidQ, strings.Join(placeholders, ", "), tsQ, fromArg, tsQ, toArg, valQ, sidQ,
 	)
 	return sqlStr, b.args, nil
 }
 
-func (s *Service) fetchTimeSeriesBatchViaPG(ctx context.Context, cname string, conn spec.Connector, table string, seriesIDs []string,
-	from, to time.Time, bucket time.Duration, perObjectAgg string) (map[string][]TimeSeriesPoint, error) {
-	sqlStr, args, err := compilePGBatchRollupSQL(table, seriesIDs, from, to, bucket, perObjectAgg)
+// compileMySQLBatchRollupSQL constructs a parameterized MySQL 8+ timeseries rollup/range SQL query.
+func compileMySQLBatchRollupSQL(table, seriesCol, tsCol, valCol string, seriesIDs []string, from, to time.Time, toExclusive bool, bucket time.Duration, agg string) (string, []any, error) {
+	if strings.TrimSpace(table) == "" {
+		return "", nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "mysql timeseries source requires table name")
+	}
+	b := &virtualSQLBuilder{dialect: dialectMySQL}
+	sidQ, tsQ, valQ := b.ident(seriesCol), b.ident(tsCol), b.ident(valCol)
+	toOp := "<="
+	if toExclusive {
+		toOp = "<"
+	}
+	buildWhere := func() string {
+		ph := make([]string, len(seriesIDs))
+		for i, sid := range seriesIDs {
+			ph[i] = b.arg(sid)
+		}
+		return fmt.Sprintf(`FROM %s WHERE %s IN (%s) AND %s >= %s AND %s %s %s AND %s IS NOT NULL`,
+			b.tableIdent(table), sidQ, strings.Join(ph, ", "), tsQ, b.arg(from.UTC()), tsQ, toOp, b.arg(to.UTC()), valQ)
+	}
+	if bucket == 0 || agg == "raw" {
+		where := buildWhere()
+		return fmt.Sprintf(`SELECT %s, %s, CAST(%s AS DOUBLE) %s ORDER BY %s ASC, %s ASC`, sidQ, tsQ, valQ, where, sidQ, tsQ), b.args, nil
+	}
+	sec := int64(bucket.Seconds())
+	if sec <= 0 {
+		return "", nil, apperr.BadRequest("INVALID_QUERY", "mysql timeseries interval must be at least 1s")
+	}
+	if agg == "last" {
+		bucketExpr := fmt.Sprintf(`FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(%s) / %s) * %s)`, tsQ, b.arg(sec), b.arg(sec))
+		partExpr := fmt.Sprintf(`FLOOR(UNIX_TIMESTAMP(%s) / %s)`, tsQ, b.arg(sec))
+		where := buildWhere()
+		sqlStr := fmt.Sprintf(
+			`SELECT sid, bucket, val FROM (SELECT %s AS sid, %s AS bucket, CAST(%s AS DOUBLE) AS val, ROW_NUMBER() OVER (PARTITION BY %s, %s ORDER BY %s DESC) AS rn %s) t WHERE rn = 1 ORDER BY sid ASC, bucket ASC`,
+			sidQ, bucketExpr, valQ, sidQ, partExpr, tsQ, where,
+		)
+		return sqlStr, b.args, nil
+	}
+	bucketExpr := fmt.Sprintf(`FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(%s) / %s) * %s)`, tsQ, b.arg(sec), b.arg(sec))
+	where := buildWhere()
+	aggExpr := map[string]string{
+		"avg":   fmt.Sprintf("AVG(CAST(%s AS DOUBLE))", valQ),
+		"min":   fmt.Sprintf("MIN(CAST(%s AS DOUBLE))", valQ),
+		"max":   fmt.Sprintf("MAX(CAST(%s AS DOUBLE))", valQ),
+		"sum":   fmt.Sprintf("SUM(CAST(%s AS DOUBLE))", valQ),
+		"count": "CAST(COUNT(*) AS DOUBLE)",
+	}[agg]
+	sqlStr := fmt.Sprintf(
+		`SELECT %s AS sid, %s AS bucket, %s AS val %s GROUP BY sid, bucket ORDER BY sid ASC, bucket ASC`,
+		sidQ, bucketExpr, aggExpr, where,
+	)
+	return sqlStr, b.args, nil
+}
+
+// compileMSSQLBatchRollupSQL constructs a parameterized SQL Server timeseries rollup/range SQL query.
+func compileMSSQLBatchRollupSQL(table, seriesCol, tsCol, valCol string, seriesIDs []string, from, to time.Time, toExclusive bool, bucket time.Duration, agg string) (string, []any, error) {
+	if strings.TrimSpace(table) == "" {
+		return "", nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "mssql timeseries source requires table name")
+	}
+	b := &virtualSQLBuilder{dialect: dialectMSSQL}
+	sidQ, tsQ, valQ := b.ident(seriesCol), b.ident(tsCol), b.ident(valCol)
+	toOp := "<="
+	if toExclusive {
+		toOp = "<"
+	}
+	buildWhere := func() string {
+		ph := make([]string, len(seriesIDs))
+		for i, sid := range seriesIDs {
+			ph[i] = b.arg(sid)
+		}
+		return fmt.Sprintf(`FROM %s WHERE %s IN (%s) AND %s >= %s AND %s %s %s AND %s IS NOT NULL`,
+			b.tableIdent(table), sidQ, strings.Join(ph, ", "), tsQ, b.arg(from.UTC()), tsQ, toOp, b.arg(to.UTC()), valQ)
+	}
+	if bucket == 0 || agg == "raw" {
+		where := buildWhere()
+		return fmt.Sprintf(`SELECT %s, %s, CAST(%s AS FLOAT) %s ORDER BY %s ASC, %s ASC`, sidQ, tsQ, valQ, where, sidQ, tsQ), b.args, nil
+	}
+	sec := int64(bucket.Seconds())
+	if sec <= 0 {
+		return "", nil, apperr.BadRequest("INVALID_QUERY", "mssql timeseries interval must be at least 1s")
+	}
+	bucketExpr := fmt.Sprintf(`DATEADD(SECOND, CAST(FLOOR(CAST(DATEDIFF_BIG(SECOND, '1970-01-01T00:00:00', %s) AS FLOAT) / %s) AS BIGINT) * %s, '1970-01-01T00:00:00')`,
+		tsQ, b.arg(sec), b.arg(sec))
+	if agg == "last" {
+		partExpr := fmt.Sprintf(`CAST(FLOOR(CAST(DATEDIFF_BIG(SECOND, '1970-01-01T00:00:00', %s) AS FLOAT) / %s) AS BIGINT)`, tsQ, b.arg(sec))
+		where := buildWhere()
+		sqlStr := fmt.Sprintf(
+			`SELECT sid, bucket, val FROM (SELECT %s AS sid, %s AS bucket, CAST(%s AS FLOAT) AS val, ROW_NUMBER() OVER (PARTITION BY %s, %s ORDER BY %s DESC) AS rn %s) s WHERE rn = 1 ORDER BY sid ASC, bucket ASC`,
+			sidQ, bucketExpr, valQ, sidQ, partExpr, tsQ, where,
+		)
+		return sqlStr, b.args, nil
+	}
+	where := buildWhere()
+	aggExpr := map[string]string{
+		"avg":   "AVG(val)",
+		"min":   "MIN(val)",
+		"max":   "MAX(val)",
+		"sum":   "SUM(val)",
+		"count": "CAST(COUNT(*) AS FLOAT)",
+	}[agg]
+	sqlStr := fmt.Sprintf(
+		`SELECT sid, bucket, %s AS agg_val FROM (SELECT %s AS sid, %s AS bucket, CAST(%s AS FLOAT) AS val %s) s GROUP BY sid, bucket ORDER BY sid ASC, bucket ASC`,
+		aggExpr, sidQ, bucketExpr, valQ, where,
+	)
+	return sqlStr, b.args, nil
+}
+
+func (s *Service) fetchTimeSeriesBatchViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesCol, tsCol, valCol string, seriesIDs []string,
+	from, to time.Time, toExclusive bool, bucket time.Duration, perObjectAgg string) (map[string][]TimeSeriesPoint, error) {
+	sqlStr, args, err := compilePGBatchRollupSQL(table, seriesCol, tsCol, valCol, seriesIDs, from, to, toExclusive, bucket, perObjectAgg)
 	if err != nil {
 		return nil, err
 	}
@@ -388,9 +505,9 @@ func (s *Service) fetchTimeSeriesBatchViaPG(ctx context.Context, cname string, c
 	return out, nil
 }
 
-func (s *Service) fetchTimeSeriesBatchViaClickHouse(ctx context.Context, cname string, conn spec.Connector, table string, seriesIDs []string,
+func (s *Service) fetchTimeSeriesBatchViaClickHouse(ctx context.Context, cname string, conn spec.Connector, table, seriesCol, tsCol, valCol string, seriesIDs []string,
 	from, to time.Time, bucket time.Duration, perObjectAgg string) (map[string][]TimeSeriesPoint, error) {
-	sqlStr, args, err := compileClickHouseBatchRollupSQL(table, seriesIDs, from, to, bucket, perObjectAgg)
+	sqlStr, args, err := compileClickHouseBatchRollupSQL(table, seriesCol, tsCol, valCol, seriesIDs, from, to, bucket, perObjectAgg)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +516,32 @@ func (s *Service) fetchTimeSeriesBatchViaClickHouse(ctx context.Context, cname s
 		return nil, wrapRollupSourceErr(err)
 	}
 	return querySQLBatchRollup(ctx, db, sqlStr, args, "clickhouse")
+}
+
+func (s *Service) fetchTimeSeriesBatchViaMySQL(ctx context.Context, cname string, conn spec.Connector, table, seriesCol, tsCol, valCol string, seriesIDs []string,
+	from, to time.Time, toExclusive bool, bucket time.Duration, agg string) (map[string][]TimeSeriesPoint, error) {
+	sqlStr, args, err := compileMySQLBatchRollupSQL(table, seriesCol, tsCol, valCol, seriesIDs, from, to, toExclusive, bucket, agg)
+	if err != nil {
+		return nil, err
+	}
+	db, err := s.virtualExec().mysqlDB(ctx, cname, conn)
+	if err != nil {
+		return nil, wrapRollupSourceErr(err)
+	}
+	return querySQLBatchRollup(ctx, db, sqlStr, args, "mysql")
+}
+
+func (s *Service) fetchTimeSeriesBatchViaMSSQL(ctx context.Context, cname string, conn spec.Connector, table, seriesCol, tsCol, valCol string, seriesIDs []string,
+	from, to time.Time, toExclusive bool, bucket time.Duration, agg string) (map[string][]TimeSeriesPoint, error) {
+	sqlStr, args, err := compileMSSQLBatchRollupSQL(table, seriesCol, tsCol, valCol, seriesIDs, from, to, toExclusive, bucket, agg)
+	if err != nil {
+		return nil, err
+	}
+	db, err := s.virtualExec().mssqlDB(ctx, cname, conn)
+	if err != nil {
+		return nil, wrapRollupSourceErr(err)
+	}
+	return querySQLBatchRollup(ctx, db, sqlStr, args, "mssql")
 }
 
 func querySQLBatchRollup(ctx context.Context, db *sql.DB, sqlStr string, args []any, driver string) (map[string][]TimeSeriesPoint, error) {
@@ -645,7 +788,15 @@ func (s *Service) RollupTimeSeries(ctx context.Context, c Caller, req TimeSeries
 	sourceName := ""
 	var conn spec.Connector
 	useFunction := false
+	useDataset := false
+	useFormula := false
 	switch {
+	case tsCfg != nil && tsCfg.Formula != nil:
+		useFormula = true
+		sourceName = "formula:" + propName
+	case tsCfg != nil && strings.TrimSpace(tsCfg.Dataset) != "":
+		useDataset = true
+		sourceName = "dataset:" + strings.TrimSpace(tsCfg.Dataset)
 	case tsCfg != nil && strings.TrimSpace(tsCfg.FunctionRef) != "":
 		useFunction = true
 		sourceName = "function:" + strings.TrimSpace(tsCfg.FunctionRef)
@@ -658,7 +809,7 @@ func (s *Service) RollupTimeSeries(ctx context.Context, c Caller, req TimeSeries
 		sourceName = tsCfg.Connector
 	default:
 		return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_SOURCE_UNCONFIGURED",
-			"timeseries property %s.%s has neither connector nor functionRef configured", ot.APIName, propName)
+			"timeseries property %s.%s has neither connector, dataset, formula, nor functionRef configured", ot.APIName, propName)
 	}
 
 	// Resolve caller-visible ObjectSet with 201 short-circuit (strict 422 TIMESERIES_OBJECTSET_TOO_LARGE > 200).
@@ -715,6 +866,10 @@ func (s *Service) RollupTimeSeries(ctx context.Context, c Caller, req TimeSeries
 	}
 	for i, ov := range visibleObjs {
 		sid, ptrSrc, ptrUnit, empty := resolveRollupSeriesPointer(ov.Properties[propName], ov.PK, propName, tsCfg)
+		if useFormula {
+			sid = ov.PK + ":" + propName
+			empty = false
+		}
 		if unit == "" && ptrUnit != "" {
 			unit = ptrUnit
 		}
@@ -730,9 +885,28 @@ func (s *Service) RollupTimeSeries(ctx context.Context, c Caller, req TimeSeries
 	}
 	sort.Strings(uniqueSIDs)
 
+	seriesCol, tsCol, valCol := tsCfg.EffectiveColumns()
 	seriesBuckets := map[string][]TimeSeriesPoint{}
 	if len(uniqueSIDs) > 0 {
 		switch {
+		case useFormula:
+			fromCopy, toCopy := from, to
+			seriesBuckets, err = s.fetchTimeSeriesBatchBounded(ctx, uniqueSIDs, func(fctx context.Context, sid string) ([]TimeSeriesPoint, error) {
+				res, gerr := s.GetTimeSeriesPoints(fctx, c, ot.APIName, sidToPK[sid], propName, TimeSeriesPointsRequest{
+					From:            &fromCopy,
+					To:              &toCopy,
+					Interval:        interval,
+					Agg:             perObjectAgg,
+					Limit:           MaxTimeSeriesRollupLimit,
+					OntologyVersion: req.OntologyVersion,
+				})
+				if gerr != nil {
+					return nil, gerr
+				}
+				return res.Points, nil
+			}, from, to, bucket, perObjectAgg)
+		case useDataset:
+			seriesBuckets, _, err = s.fetchTimeSeriesBatchViaIceberg(ctx, ont, tsCfg, uniqueSIDs, from, to, true, bucket, perObjectAgg, MaxTimeSeriesRollupLimit)
 		case useFunction:
 			fnRef := strings.TrimSpace(tsCfg.FunctionRef)
 			seriesBuckets, err = s.fetchTimeSeriesBatchBounded(ctx, uniqueSIDs, func(fctx context.Context, sid string) ([]TimeSeriesPoint, error) {
@@ -741,9 +915,13 @@ func (s *Service) RollupTimeSeries(ctx context.Context, c Caller, req TimeSeries
 		default:
 			switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
 			case "postgres":
-				seriesBuckets, err = s.fetchTimeSeriesBatchViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, uniqueSIDs, from, to, bucket, perObjectAgg)
+				seriesBuckets, err = s.fetchTimeSeriesBatchViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, uniqueSIDs, from, to, true, bucket, perObjectAgg)
 			case "clickhouse":
-				seriesBuckets, err = s.fetchTimeSeriesBatchViaClickHouse(ctx, tsCfg.Connector, conn, tsCfg.Table, uniqueSIDs, from, to, bucket, perObjectAgg)
+				seriesBuckets, err = s.fetchTimeSeriesBatchViaClickHouse(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, uniqueSIDs, from, to, bucket, perObjectAgg)
+			case "mysql":
+				seriesBuckets, err = s.fetchTimeSeriesBatchViaMySQL(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, uniqueSIDs, from, to, true, bucket, perObjectAgg)
+			case "mssql":
+				seriesBuckets, err = s.fetchTimeSeriesBatchViaMSSQL(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesCol, tsCol, valCol, uniqueSIDs, from, to, true, bucket, perObjectAgg)
 			case "timeseries_http", "rest":
 				// Validate outbound connector address & allowlist upfront even before dispatching workers.
 				if _, aerr := s.virtualExec().addresses().BaseURL(ctx, tsCfg.Connector, conn); aerr != nil {

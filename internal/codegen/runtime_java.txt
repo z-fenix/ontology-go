@@ -1858,6 +1858,64 @@
             List<TimeSeriesRollupBucket> buckets, List<TimeSeriesRollupGroup> groups, boolean truncated) {
     }
 
+    /** One item in POST /timeseries/batch-points. */
+    public record TimeSeriesBatchItemRequest(String objectType, String pk, String property, String from,
+            String to, String interval, String agg, Integer limit) {
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("objectType", objectType);
+            m.put("pk", pk);
+            m.put("property", property);
+            if (from != null && !from.isEmpty()) m.put("from", from);
+            if (to != null && !to.isEmpty()) m.put("to", to);
+            if (interval != null && !interval.isEmpty()) m.put("interval", interval);
+            if (agg != null && !agg.isEmpty()) m.put("agg", agg);
+            if (limit != null && limit > 0) m.put("limit", limit);
+            return m;
+        }
+    }
+
+    /** Request payload for POST /timeseries/batch-points. */
+    public record TimeSeriesBatchPointsRequest(List<TimeSeriesBatchItemRequest> items, String from,
+            String to, String interval, String agg, Integer limit, Long ontologyVersion) {
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            List<Map<String, Object>> list = new ArrayList<>();
+            if (items != null) {
+                for (TimeSeriesBatchItemRequest it : items) {
+                    list.add(it.toJson());
+                }
+            }
+            m.put("items", list);
+            if (from != null && !from.isEmpty()) m.put("from", from);
+            if (to != null && !to.isEmpty()) m.put("to", to);
+            if (interval != null && !interval.isEmpty()) m.put("interval", interval);
+            if (agg != null && !agg.isEmpty()) m.put("agg", agg);
+            if (limit != null && limit > 0) m.put("limit", limit);
+            if (ontologyVersion != null) m.put("ontologyVersion", ontologyVersion);
+            return m;
+        }
+    }
+
+    /** One item result returned by POST /timeseries/batch-points. */
+    public record TimeSeriesBatchPointsItem(String objectType, String pk, String property, String seriesId,
+            String source, String unit, String dimension, String interval, String agg,
+            List<TimeSeriesPoint> points, boolean truncated, String errorCode, String error) {
+    }
+
+    /** Result of POST /timeseries/batch-points. */
+    public record TimeSeriesBatchPointsResult(long ontologyVersion, List<TimeSeriesBatchPointsItem> results) {
+    }
+
+    /** One security-trimmed autocomplete candidate returned by POST /objects/suggest. */
+    public record ObjectSuggestion(String objectType, String pk, String rid, String title,
+            String subtitle, String matchedField, double score, List<String> markings) {
+    }
+
+    /** Result of POST /objects/suggest or POST /objects/{type}/suggest. */
+    public record SuggestObjectsResult(long ontologyVersion, List<ObjectSuggestion> suggestions) {
+    }
+
     /** Permanent shareable SavedObjectSet metadata. */
     public record SavedObjectSet(String objectSetId, String orgId, String ontology, String name, String description,
             List<String> tags, String projectId, String kind, Map<String, Object> objectSet, String staticTargetType,
@@ -3700,6 +3758,28 @@
                     eo == null ? 0 : eo.intValue(), sw == null ? 0 : sw.intValue(), es == null ? 0 : es.intValue(),
                     ver == null ? 0L : ver.longValue(), parseRollupBuckets(d.get("buckets")), groups,
                     Boolean.TRUE.equals(d.get("truncated")));
+        }
+
+        public TimeSeriesBatchPointsResult batchPoints(TimeSeriesBatchPointsRequest req) {
+            Map<String, Object> d = transport.request("query", "POST", "/timeseries/batch-points",
+                    java.util.Objects.requireNonNull(req, "req is required").toJson(), null);
+            List<TimeSeriesBatchPointsItem> items = new ArrayList<>();
+            for (Object x : Json.list(d.get("results"))) {
+                Map<String, Object> r = Json.obj(x);
+                List<TimeSeriesPoint> pts = new ArrayList<>();
+                for (Object px : Json.list(r.get("points"))) {
+                    Map<String, Object> pm = Json.obj(px);
+                    Double pv = Json.dbl(pm.get("value"));
+                    pts.add(new TimeSeriesPoint(Json.str(pm.get("ts")), pv == null ? 0.0 : pv.doubleValue(), Json.str(pm.get("quality"))));
+                }
+                items.add(new TimeSeriesBatchPointsItem(
+                        Json.str(r.get("objectType")), Json.str(r.get("pk")), Json.str(r.get("property")),
+                        Json.str(r.get("seriesId")), Json.str(r.get("source")), Json.str(r.get("unit")),
+                        Json.str(r.get("dimension")), Json.str(r.get("interval")), Json.str(r.get("agg")),
+                        pts, Boolean.TRUE.equals(r.get("truncated")), Json.str(r.get("errorCode")), Json.str(r.get("error"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new TimeSeriesBatchPointsResult(ver == null ? 0L : ver.longValue(), items);
         }
 
         public TimeSeriesCorrelateResult correlate(TimeSeriesCorrelateRequest req) {

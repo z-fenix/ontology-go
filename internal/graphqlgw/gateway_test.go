@@ -236,6 +236,39 @@ func (f *fakeBackend) TimeSeriesRollup(_ context.Context, h http.Header, body ma
 	}, nil
 }
 
+func (f *fakeBackend) BatchTimeSeriesPoints(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "batchTimeSeriesPoints", auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontologyVersion": float64(5),
+		"results": []any{
+			map[string]any{
+				"objectType": "Aircraft",
+				"pk":         "9V-SKA",
+				"property":   "engineEgtSeries",
+				"source":     "dataset:telemetry",
+				"points":     []any{map[string]any{"ts": "2026-06-01T10:00:00Z", "value": 642.5}},
+			},
+		},
+	}, nil
+}
+
+func (f *fakeBackend) SuggestObjects(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "suggestObjects", typ: typ, auth: h.Get("Authorization"), body: body})
+	return map[string]any{
+		"ontologyVersion": float64(5),
+		"suggestions": []any{
+			map[string]any{
+				"objectType":   "Aircraft",
+				"pk":           "9V-SKA",
+				"rid":          "ri.mro.aircraft.9V-SKA",
+				"title":        "Airbus A350-900",
+				"matchedField": "model",
+				"score":        0.92,
+			},
+		},
+	}, nil
+}
+
 func (f *fakeBackend) ScanDuplicates(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	f.record(call{op: "scanDuplicates", typ: typ, auth: h.Get("Authorization"), body: body})
 	return map[string]any{

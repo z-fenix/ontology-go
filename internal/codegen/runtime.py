@@ -1164,6 +1164,47 @@ class TimeSeriesRollupResult:
 
 
 @dataclass(frozen=True)
+class TimeSeriesBatchPointsItem:
+    object_type: str
+    pk: str
+    property: str
+    points: List[TimeSeriesPoint]
+    series_id: Optional[str] = None
+    source: Optional[str] = None
+    unit: Optional[str] = None
+    dimension: Optional[str] = None
+    interval: Optional[str] = None
+    agg: Optional[str] = None
+    truncated: bool = False
+    error_code: Optional[str] = None
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class TimeSeriesBatchPointsResult:
+    ontology_version: int
+    results: List[TimeSeriesBatchPointsItem]
+
+
+@dataclass(frozen=True)
+class ObjectSuggestion:
+    object_type: str
+    pk: str
+    rid: str
+    title: str
+    score: float
+    subtitle: Optional[str] = None
+    matched_field: Optional[str] = None
+    markings: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SuggestObjectsResult:
+    ontology_version: int
+    suggestions: List[ObjectSuggestion]
+
+
+@dataclass(frozen=True)
 class SavedObjectSet:
     object_set_id: str
     ontology: str
@@ -3126,6 +3167,62 @@ class TimeSeriesAPI:
             buckets=parse_buckets(d.get("buckets")),
             groups=tuple(groups),
             truncated=bool(d.get("truncated", False)),
+        )
+
+    def batch_points(
+        self,
+        items: Sequence[JSONObject],
+        *,
+        from_ts: Optional[str] = None,
+        to_ts: Optional[str] = None,
+        interval: Optional[str] = None,
+        agg: Optional[str] = None,
+        limit: Optional[int] = None,
+        ontology_version: Optional[int] = None,
+    ) -> TimeSeriesBatchPointsResult:
+        """Vectorized batch retrieval of up to 100 authorized object timeseries properties."""
+        body: JSONObject = {"items": [dict(x) for x in items]}
+        if from_ts:
+            body["from"] = from_ts
+        if to_ts:
+            body["to"] = to_ts
+        if interval:
+            body["interval"] = interval
+        if agg:
+            body["agg"] = agg
+        if limit is not None:
+            body["limit"] = limit
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        d = self._t.request("query", "POST", "/timeseries/batch-points", body)
+        out_items: List[TimeSeriesBatchPointsItem] = []
+        for raw in (_dict(x) for x in _list(d.get("results"))):
+            pts = [
+                TimeSeriesPoint(
+                    ts=str(p.get("ts", "")),
+                    value=_float(p.get("value")),
+                    quality=_str(p.get("quality")),
+                )
+                for p in (_dict(x) for x in _list(raw.get("points")))
+            ]
+            out_items.append(TimeSeriesBatchPointsItem(
+                object_type=str(raw.get("objectType", "")),
+                pk=str(raw.get("pk", "")),
+                property=str(raw.get("property", "")),
+                points=pts,
+                series_id=_str(raw.get("seriesId")),
+                source=_str(raw.get("source")),
+                unit=_str(raw.get("unit")),
+                dimension=_str(raw.get("dimension")),
+                interval=_str(raw.get("interval")),
+                agg=_str(raw.get("agg")),
+                truncated=bool(raw.get("truncated", False)),
+                error_code=_str(raw.get("errorCode")),
+                error=_str(raw.get("error")),
+            ))
+        return TimeSeriesBatchPointsResult(
+            ontology_version=_int(d.get("ontologyVersion")),
+            results=out_items,
         )
 
     def correlate(

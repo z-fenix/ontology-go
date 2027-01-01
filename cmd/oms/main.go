@@ -22,6 +22,7 @@ import (
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/indexer"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
@@ -30,6 +31,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/runtimeclient"
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/tenant"
@@ -118,6 +120,10 @@ func main() {
 		slog.Error("secrets configuration", "err", err)
 		os.Exit(1)
 	}
+	embedRouter := media.NewEmbedderRouterFromEnv(secretProvider)
+	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
+	vecBackfillWorker := oms.NewVectorBackfillWorker(svc, pool, embedRouter, pgVecSink)
+	svc.SetVectorBackfillWorker(vecBackfillWorker)
 	egressStore := secrets.EgressStoreFromEnv(pool)
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
@@ -308,6 +314,8 @@ func main() {
 	go func() { indexes.Run(ctx); close(builderStopped) }()
 	backfillStopped := make(chan struct{})
 	go func() { backfillWorker.Run(ctx); close(backfillStopped) }()
+	vecBackfillStopped := make(chan struct{})
+	go func() { vecBackfillWorker.Run(ctx); close(vecBackfillStopped) }()
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -318,6 +326,10 @@ func main() {
 	}
 	select {
 	case <-backfillStopped:
+	case <-shutCtx.Done():
+	}
+	select {
+	case <-vecBackfillStopped:
 	case <-shutCtx.Done():
 	}
 	slog.Info("oms stopped")

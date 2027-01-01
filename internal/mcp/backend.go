@@ -394,6 +394,23 @@ func (b *Backend) TimeSeriesRollup(ctx context.Context, h http.Header, body map[
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
 }
 
+// BatchTimeSeriesPoints retrieves up to 100 authorized object timeseries properties in one vectorized call.
+func (b *Backend) BatchTimeSeriesPoints(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/batch-points"
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
+// SuggestObjects executes security-trimmed prefix/fuzzy autocomplete on query-service.
+func (b *Backend) SuggestObjects(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	var p string
+	if strings.TrimSpace(typ) != "" {
+		p = "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/objects/" + url.PathEscape(typ) + "/suggest"
+	} else {
+		p = "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/objects/suggest"
+	}
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
 // TimeSeriesCorrelate computes Pearson & Spearman lead/lag cross-correlation across two authorized series.
 func (b *Backend) TimeSeriesCorrelate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
 	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/timeseries/correlate"

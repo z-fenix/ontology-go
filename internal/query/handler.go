@@ -47,9 +47,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Route("/objects", func(r chi.Router) {
 			r.Post("/context", wrap(h.objectsContext))
 			r.Post("/search/hybrid", wrap(h.multiObjectHybridSearch))
+			r.Post("/suggest", wrap(h.suggestObjects))
 			r.Route("/{type}", func(r chi.Router) {
 				r.Post("/search", wrap(h.search))
 				r.Post("/aggregate", wrap(h.aggregate))
+				r.Post("/suggest", wrap(h.suggestObjectsOfType))
 				r.Post("/duplicates", wrap(h.findDuplicates))
 				r.Post("/duplicates/scan", wrap(h.scanDuplicates))
 				r.Get("/duplicates/candidates", wrap(h.listDuplicateCandidates))
@@ -108,6 +110,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.Route("/exports", func(r chi.Router) {
 			r.Get("/", wrap(h.listExportJobs))
+			r.Get("/{jobId}", wrap(h.getExportJob))
 			r.Post("/{jobId}/decide", wrap(h.decideExportJob))
 			r.Get("/{jobId}/download", wrap(h.downloadApprovedExportJob))
 		})
@@ -138,6 +141,7 @@ func (h *Handler) Routes() http.Handler {
 		})
 		r.Post("/timeseries/formula", wrap(h.timeseriesFormula))
 		r.Post("/timeseries/rollup", wrap(h.timeseriesRollup))
+		r.Post("/timeseries/batch-points", wrap(h.timeseriesBatchPoints))
 		r.Post("/timeseries/correlate", wrap(h.timeseriesCorrelate))
 		r.Post("/timeseries/events-overlay", wrap(h.timeseriesEventsOverlay))
 		r.Post("/process/analyze", wrap(h.analyzeProcessFlow))

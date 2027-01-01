@@ -180,6 +180,9 @@
      },
      "fields": {
       "$ref": "common.schema.json#/$defs/structFields"
+     },
+     "timeseries": {
+      "$ref": "object-type.schema.json#/$defs/timeseriesConfig"
      }
     }
    }

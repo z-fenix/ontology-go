@@ -5786,11 +5786,13 @@ import type {
 async function parseExportResponse(resp: Response, fallbackFilename: string): Promise<GovernedExportResult> {
   if (resp.status === 202) {
     const data = (await resp.json().catch(() => ({}))) as {
+      status?: string;
       exportId?: string;
       job?: GovernedExportJob;
     };
+    const status = data.status || data.job?.status || "PENDING_APPROVAL";
     return {
-      mode: "PENDING_APPROVAL",
+      mode: status === "RUNNING" || status === "COMPLETED" ? "ASYNC_RUNNING" : "PENDING_APPROVAL",
       exportId: data.exportId || data.job?.id,
       job: data.job,
     };
@@ -5843,6 +5845,7 @@ export async function exportObjectTypeFile(
   objectType: string,
   input: {
     format: GovernedExportFormat;
+    mode?: "sync" | "async_stream";
     where?: Record<string, unknown>;
     orderBy?: Array<{ field: string; direction: "asc" | "desc" }>;
     select?: string[];
@@ -5866,6 +5869,7 @@ export async function exportObjectSetFile(
   cfg: SessionConfig,
   input: {
     format: GovernedExportFormat;
+    mode?: "sync" | "async_stream";
     objectSet: Record<string, unknown>;
     orderBy?: Array<{ field: string; direction: "asc" | "desc" }>;
     select?: string[];
@@ -5890,6 +5894,7 @@ export async function exportSavedObjectSetFile(
   objectSetId: string,
   input: {
     format: GovernedExportFormat;
+    mode?: "sync" | "async_stream";
     select?: string[];
     maxRows?: number;
     justification?: string;
@@ -5948,13 +5953,14 @@ export async function decideExportJob(
 export async function downloadExportJobFile(
   cfg: SessionConfig,
   jobId: string,
+  fallbackFilename?: string,
 ): Promise<GovernedExportResult> {
   const headers = buildHeaders(cfg, false);
   const resp = await authorizedFetch(
     `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/exports/${enc(jobId)}/download`,
     { method: "GET", headers },
   );
-  return parseExportResponse(resp, `${jobId}.csv`);
+  return parseExportResponse(resp, fallbackFilename || `${jobId}.csv`);
 }
 
 export async function getSecurityGovernancePolicy(cfg: SessionConfig): Promise<SecurityGovernancePolicy> {
@@ -8096,6 +8102,112 @@ export function evaluateFinOpsBudgets(cfg: SessionConfig): Promise<import("./typ
   return requestJson<import("./types").FinOpsEvaluateResult>(
     OMS_URL,
     `/api/v1/finops/budgets/evaluate`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+// ---------- Security-Trimmed /suggest, Batch TimeSeries, Resumable Vector Backfill & Async Export ----------
+
+export function suggestObjects(
+  cfg: SessionConfig,
+  req: {
+    prefix: string;
+    objectTypes?: string[];
+    interfaceType?: string;
+    fuzzy?: boolean;
+    limit?: number;
+  },
+): Promise<import("./types").SuggestObjectsResult> {
+  return requestJson<import("./types").SuggestObjectsResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/suggest`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function suggestObjectsOfType(
+  cfg: SessionConfig,
+  objectType: string,
+  req: {
+    prefix: string;
+    where?: Record<string, unknown>;
+    fuzzy?: boolean;
+    limit?: number;
+  },
+): Promise<import("./types").SuggestObjectsResult> {
+  return requestJson<import("./types").SuggestObjectsResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/suggest`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function batchTimeSeriesPoints(
+  cfg: SessionConfig,
+  req: {
+    items: import("./types").TimeSeriesBatchItemRequest[];
+    from?: string;
+    to?: string;
+    interval?: string;
+    agg?: string;
+    limit?: number;
+  },
+): Promise<import("./types").TimeSeriesBatchPointsResult> {
+  return requestJson<import("./types").TimeSeriesBatchPointsResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/timeseries/batch-points`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export async function getExportJob(cfg: SessionConfig, jobId: string): Promise<GovernedExportJob> {
+  const res = await requestJson<{ job: GovernedExportJob }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/exports/${enc(jobId)}`,
+    cfg,
+  );
+  return res.job;
+}
+
+export async function listVectorBackfills(cfg: SessionConfig): Promise<import("./types").VectorBackfillJob[]> {
+  const res = await requestJson<{ jobs?: import("./types").VectorBackfillJob[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/indexes/vector-backfill`,
+    cfg,
+  );
+  return res.jobs ?? [];
+}
+
+export function startVectorBackfill(
+  cfg: SessionConfig,
+  req: {
+    objectType: string;
+    property?: string;
+    embeddingMode?: "live" | "deterministic" | "text";
+    batchSize?: number;
+    rateLimitRps?: number;
+  },
+): Promise<import("./types").VectorBackfillJob> {
+  return requestJson<import("./types").VectorBackfillJob>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/indexes/vector-backfill`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function transitionVectorBackfill(
+  cfg: SessionConfig,
+  jobId: string,
+  action: "pause" | "resume" | "cancel",
+): Promise<import("./types").VectorBackfillJob> {
+  return requestJson<import("./types").VectorBackfillJob>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/indexes/vector-backfill/${enc(jobId)}/${action}`,
     cfg,
     { method: "POST", body: {} },
   );

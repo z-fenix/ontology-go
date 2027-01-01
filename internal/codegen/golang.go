@@ -31,7 +31,8 @@ var goRuntimeNames = func() map[string]bool {
 			"SearchRequest TextSearchRequest SemanticSearchRequest HybridSearchRequest AggregateRequest AggregateGroup AggregateResult " +
 			"ObjectSnapshot ObjectHistoryResult TimeSeriesPoint TimeSeriesPointsOptions TimeSeriesPointsResult " +
 			"TimeSeriesFormulaRef TimeSeriesFormulaStep TimeSeriesFormulaRequest TimeSeriesFormulaPoint TimeWindow TimeSeriesFormulaSeries TimeSeriesFormulaResult " +
-			"TimeSeriesRollupRequest TimeSeriesRollupBucket TimeSeriesRollupGroup TimeSeriesRollupResult TimeSeriesCorrelateRequest TimeSeriesLagCorrelation TimeSeriesCorrelateResult TimeSeriesEventsOverlayRequest TimeSeriesOverlayEvent TimeSeriesEventsOverlayResult TimeSeriesClient " +
+			"TimeSeriesRollupRequest TimeSeriesRollupBucket TimeSeriesRollupGroup TimeSeriesRollupResult TimeSeriesBatchItemRequest TimeSeriesBatchPointsRequest TimeSeriesBatchPointsItem TimeSeriesBatchPointsResult TimeSeriesCorrelateRequest TimeSeriesLagCorrelation TimeSeriesCorrelateResult TimeSeriesEventsOverlayRequest TimeSeriesOverlayEvent TimeSeriesEventsOverlayResult TimeSeriesClient " +
+			"SuggestObjectsRequest ObjectSuggestion SuggestObjectsResult " +
 			"ObjectSetDef ObjectSetHandle SavedObjectSet SavedObjectSetListOptions SavedObjectSetsClient WatchEvent WatchOptions " +
 			"CriterionResult LinkEdit EditSummary ActionValidation ActionResult ApplyOptions ScheduleOptions BatchOptions BatchItem " +
 			"BatchRef HeterogeneousBatchStep HeterogeneousBatchItem HeterogeneousBatchResult ReportsClient " +
@@ -815,6 +816,19 @@ func (c *Client) ObjectsContext(ctx context.Context, req ContextRequest) (*Conte
 func (c *Client) MultiObjectHybridSearch(ctx context.Context, req MultiObjectHybridSearchRequest) (*SearchResultPage[map[string]any], error) {
 	var out SearchResultPage[map[string]any]
 	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objects/search/hybrid", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SuggestObjects executes security-trimmed prefix and fuzzy autocomplete across authorized object types or one scoped type.
+func (c *Client) SuggestObjects(ctx context.Context, objectType string, req SuggestObjectsRequest) (*SuggestObjectsResult, error) {
+	p := "/objects/suggest"
+	if strings.TrimSpace(objectType) != "" {
+		p = "/objects/" + url.PathEscape(objectType) + "/suggest"
+	}
+	var out SuggestObjectsResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, p, req, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -307,6 +307,8 @@ components:
     pdb: { enabled: true, minAvailable: 1 }
     secretKeys:
       - ONTO_DB_DSN
+      - ONTO_EMBEDDER_API_KEY
+      - ONTO_EMBEDDING_API_KEY
       - ONTO_IAM_SERVICE_TOKEN
       - ONTO_FUNCTION_ROUTING_TOKEN
       - ONTO_FUNCTION_RUNTIME_TOKEN

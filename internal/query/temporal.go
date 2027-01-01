@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,197 @@ func resolveAsOf(ctx context.Context, bodyAsOf string) (*time.Time, error) {
 type TemporalReconstructor interface {
 	ReconstructObjectsAt(ctx context.Context, ont *spec.CompiledOntology, typ string, asOf time.Time, maxScan int) ([]*objstore.Object, error)
 	ReconstructM2MLinksAt(ctx context.Context, ont *spec.CompiledOntology, lt *spec.LinkType, asOf time.Time) ([]objstore.TemporalLinkEdge, error)
+}
+
+// TemporalKeysetReconstructor is the zero-OFFSET keyset-paginated and O(1) point-lookup temporal
+// reconstruction interface satisfied by *objstore.Store (eliminating 422 ASOF_SCAN_LIMIT_EXCEEDED).
+type TemporalKeysetReconstructor interface {
+	ReconstructObjectAt(ctx context.Context, ont *spec.CompiledOntology, typ, pk string, asOf time.Time) (*objstore.Object, error)
+	ReconstructObjectsBatchAt(ctx context.Context, ont *spec.CompiledOntology, typ, afterPK string, asOf time.Time, batchSize int) ([]*objstore.Object, string, bool, error)
+}
+
+const asOfKeysetTokenPrefix = "asof_ks:"
+
+type asOfKeysetCursor struct {
+	PK   string `json:"pk"`
+	Hash string `json:"h"`
+	Ver  int64  `json:"v"`
+}
+
+func encodeAsOfKeysetToken(pk string, ver int64, hash string) string {
+	b, _ := json.Marshal(asOfKeysetCursor{PK: pk, Hash: hash, Ver: ver})
+	return asOfKeysetTokenPrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeAsOfKeysetToken(tok string, ver int64, hash string) (string, error) {
+	if tok == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(tok, asOfKeysetTokenPrefix) {
+		return "", apperr.BadRequest("INVALID_PAGE_TOKEN", "invalid point-in-time keyset cursor")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tok, asOfKeysetTokenPrefix))
+	if err != nil {
+		return "", apperr.BadRequest("INVALID_PAGE_TOKEN", "malformed point-in-time keyset cursor")
+	}
+	var c asOfKeysetCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.PK == "" {
+		return "", apperr.BadRequest("INVALID_PAGE_TOKEN", "malformed point-in-time keyset cursor")
+	}
+	if c.Ver != ver || c.Hash != hash {
+		return "", apperr.BadRequest("INVALID_PAGE_TOKEN", "point-in-time keyset cursor does not match query or ontology version")
+	}
+	return c.PK, nil
+}
+
+func canUseAsOfKeysetOrder(ot *spec.ObjectType, ob []objstore.OrderBy) bool {
+	if len(ob) == 0 {
+		return true
+	}
+	if len(ob) == 1 && (ob[0].Direction == "" || strings.EqualFold(ob[0].Direction, "asc")) && ot != nil && ob[0].Field == ot.PrimaryKey {
+		return true
+	}
+	return false
+}
+
+func extractSimpleTemporalObjectSet(def *objstore.ObjectSetDef) (string, *objstore.Where, bool) {
+	if def == nil {
+		return "", nil, false
+	}
+	if def.Base != nil && def.Base.ObjectType != "" && !def.Base.Static {
+		return def.Base.ObjectType, nil, true
+	}
+	if def.Filter != nil {
+		typ, inner, ok := extractSimpleTemporalObjectSet(&def.Filter.From)
+		if !ok {
+			return "", nil, false
+		}
+		if inner == nil {
+			return typ, def.Filter.Where, true
+		}
+		if def.Filter.Where == nil {
+			return typ, inner, true
+		}
+		return typ, &objstore.Where{And: []objstore.Where{*inner, *def.Filter.Where}}, true
+	}
+	return "", nil, false
+}
+
+func (s *Service) temporalSearchKeyset(
+	ctx context.Context,
+	c Caller,
+	ont *spec.CompiledOntology,
+	ot *spec.ObjectType,
+	ks TemporalKeysetReconstructor,
+	where *objstore.Where,
+	size int,
+	pageToken, hash string,
+	asOf time.Time,
+) (*Page, error) {
+	if err := s.checkObjectTypePurpose(ont, c, ot); err != nil {
+		return nil, err
+	}
+	if !ot.HasMaterializedTable() {
+		return nil, apperr.New(http.StatusNotImplemented, "VIRTUAL_TABLE_UNSUPPORTED",
+			"object type %q does not support point-in-time asOf queries", ot.APIName)
+	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPerObject}, nil
+	}
+	afterPK, err := decodeAsOfKeysetToken(pageToken, ont.Version, hash)
+	if err != nil {
+		return nil, err
+	}
+
+	var pushPKs map[string]bool
+	usePushPKs := false
+	if ot.Authz != nil {
+		vis := s.sqlVisibilityFor(ctx, c, ont, ot)
+		if vis.strategy == VisibilityPushdown && vis.scope == nil {
+			ids := vis.ids()
+			usePushPKs = true
+			pushPKs = make(map[string]bool, len(ids))
+			for _, pk := range ids {
+				pushPKs[pk] = true
+			}
+		}
+	}
+
+	te, _ := newTemporalEvaluator(s, c, ont, asOf)
+	batchSize := max(size*2, 250)
+	if batchSize > 2000 {
+		batchSize = 2000
+	}
+
+	collected := make([]*objstore.Object, 0, size+1)
+	cursorPK := afterPK
+	for len(collected) <= size {
+		batch, lastRawPK, moreRaw, berr := ks.ReconstructObjectsBatchAt(ctx, ont, ot.APIName, cursorPK, asOf, batchSize)
+		if berr != nil {
+			return nil, queryErr(berr)
+		}
+		for _, o := range batch {
+			ok, perr := s.permitted(c, ot, o)
+			if perr != nil {
+				return nil, perr
+			}
+			if !ok {
+				continue
+			}
+			if ot.Authz != nil {
+				allowed := false
+				if usePushPKs {
+					allowed = pushPKs[o.Ref.PK]
+				} else {
+					var verr error
+					allowed, verr = s.visible(ctx, c, ot, o.Ref.PK)
+					if verr != nil {
+						return nil, verr
+					}
+				}
+				if !allowed {
+					continue
+				}
+			}
+			if where != nil {
+				var matched bool
+				var werr error
+				if te != nil {
+					matched, werr = te.evalWhere(ctx, ot, o, where)
+				} else {
+					matched, werr = evalWhereForActor(ctx, ot, o.Props, where)
+				}
+				if werr != nil {
+					return nil, queryErr(werr)
+				}
+				if !matched {
+					continue
+				}
+			}
+			collected = append(collected, o)
+			if len(collected) > size {
+				break
+			}
+		}
+		if !moreRaw || lastRawPK == "" || lastRawPK == cursorPK {
+			break
+		}
+		cursorPK = lastRawPK
+	}
+
+	more := len(collected) > size
+	if more {
+		collected = collected[:size]
+	}
+	vs, err := s.views(ctx, c, ont, collected)
+	if err != nil {
+		return nil, err
+	}
+	page := &Page{Data: vs, OntologyVersion: ont.Version, Visibility: VisibilityPerObject}
+	if more && len(collected) > 0 {
+		page.NextPageToken = encodeAsOfKeysetToken(collected[len(collected)-1].Ref.PK, ont.Version, hash)
+	}
+	return page, nil
 }
 
 // MergeTargetResolver is the optional merge-redirection lookup satisfied by *objstore.Store.
@@ -1009,14 +1201,6 @@ func (s *Service) temporalSearch(ctx context.Context, c Caller, ont *spec.Compil
 	if _, err := s.checkFieldsWithScope(ctx, c, ont, fields); err != nil {
 		return nil, err
 	}
-	te, err := newTemporalEvaluator(s, c, ont, asOf)
-	if err != nil {
-		return nil, err
-	}
-	all, _, err := te.visibleObjects(ctx, ot.APIName)
-	if err != nil {
-		return nil, err
-	}
 	size := req.PageSize
 	if size <= 0 {
 		size = 100
@@ -1025,6 +1209,18 @@ func (s *Service) temporalSearch(ctx context.Context, c Caller, ont *spec.Compil
 		size = MaxPageSize
 	}
 	hash := temporalSearchHash(ot.APIName, req.Where, req.OrderBy, asOf)
+	// Fast path: zero-OFFSET keyset cursor pagination over obj_history.object_snapshot (no 422 ASOF_SCAN_LIMIT_EXCEEDED).
+	if ks, ok := s.Store.(TemporalKeysetReconstructor); ok && canUseAsOfKeysetOrder(ot, req.OrderBy) {
+		return s.temporalSearchKeyset(ctx, c, ont, ot, ks, req.Where, size, req.PageToken, hash, asOf)
+	}
+	te, err := newTemporalEvaluator(s, c, ont, asOf)
+	if err != nil {
+		return nil, err
+	}
+	all, _, err := te.visibleObjects(ctx, ot.APIName)
+	if err != nil {
+		return nil, err
+	}
 	after, err := s.pageTokens().decode(req.PageToken, ont.Version, hash)
 	if err != nil {
 		return nil, err
@@ -1135,6 +1331,21 @@ func (s *Service) temporalObjectSetSearch(ctx context.Context, c Caller, ont *sp
 	if _, err := s.checkFieldsWithScope(ctx, c, ont, plan.Fields); err != nil {
 		return nil, err
 	}
+	size := req.PageSize
+	if size <= 0 {
+		size = 100
+	}
+	if size > MaxPageSize {
+		size = MaxPageSize
+	}
+	hash := temporalObjectSetHash(expanded, req.OrderBy, asOf)
+	if simpleTyp, simpleWhere, isSimple := extractSimpleTemporalObjectSet(expanded); isSimple {
+		if ot := ont.ObjectTypes[simpleTyp]; ot != nil && canUseAsOfKeysetOrder(ot, req.OrderBy) {
+			if ks, ok := s.Store.(TemporalKeysetReconstructor); ok {
+				return s.temporalSearchKeyset(ctx, c, ont, ot, ks, simpleWhere, size, req.PageToken, hash, asOf)
+			}
+		}
+	}
 	te, err := newTemporalEvaluator(s, c, ont, asOf)
 	if err != nil {
 		return nil, err
@@ -1146,14 +1357,6 @@ func (s *Service) temporalObjectSetSearch(ctx context.Context, c Caller, ont *sp
 	if targetTyp == "" && plan.Target.Kind == objstore.SetTargetObject {
 		targetTyp = plan.Target.Name
 	}
-	size := req.PageSize
-	if size <= 0 {
-		size = 100
-	}
-	if size > MaxPageSize {
-		size = MaxPageSize
-	}
-	hash := temporalObjectSetHash(expanded, req.OrderBy, asOf)
 	after, err := s.pageTokens().decode(req.PageToken, ont.Version, hash)
 	if err != nil {
 		return nil, err

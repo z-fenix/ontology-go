@@ -57,6 +57,7 @@ var organizationSeed = []string{
 	`INSERT INTO oms.branch (org_id, ontology, name, base_version, head_version, created_by) VALUES ($1, 'probe', 'draft', 1, 1, 'alice')`,
 	`INSERT INTO oms.applied_migration (org_id, ontology, migration_key, kind, version, status, applied_by) VALUES ($1, 'probe', 'k', 'ddl', 1, 'APPLIED', 'alice')`,
 	`INSERT INTO oms.migration_backfill_job (id, org_id, ontology, ontology_version, migration_key, object_type, property, mode, expr, status, created_by) VALUES ($1 || '-bf', $1, 'probe', 1, 'transformProperty:Person:name@1', 'Person', 'name', 'TRANSFORM_EXPR', 'object.name', 'PENDING', 'alice')`,
+	`INSERT INTO oms.vector_backfill_job (id, org_id, ontology, ontology_version, object_type, property, embedding_mode, status, created_by) VALUES ($1 || '-vbf', $1, 'probe', 1, 'Person', '_default', 'deterministic', 'PENDING', 'alice')`,
 	`INSERT INTO oms.project (org_id, id, slug, display_name, parent_id) VALUES ($1, $1 || '-a', 'a', 'A', NULL), ($1, $1 || '-b', 'b', 'B', $1 || '-a'), ($1, $1 || '-c', 'c', 'C', $1 || '-b')`,
 	`INSERT INTO oms.package_install (id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version, checksum_sha256, installed_by, status) VALUES ($1 || '-pkg', $1, 'probe-pkg', '1.0.0', 'probe', 'probe', 1, 'sha', 'alice', 'ACTIVE')`,
 	`INSERT INTO oms.package_asset_lock (org_id, target_ontology, asset_kind, asset_name, package_name, package_version, install_id) VALUES ($1, 'probe', 'objectType', 'Person', 'probe-pkg', '1.0.0', $1 || '-pkg')`,

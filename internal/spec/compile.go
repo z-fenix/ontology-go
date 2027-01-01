@@ -1391,27 +1391,6 @@ func (c *compiler) validateMediaConstraint(f string, propNode *yaml.Node, path s
 	}
 }
 
-func (c *compiler) checkTimeSeriesProperties() {
-	for _, otName := range keys(c.out.ObjectTypes) {
-		ot := c.out.ObjectTypes[otName]
-		if ot == nil {
-			continue
-		}
-		for _, propName := range ot.PropertyOrder {
-			p := ot.Properties[propName]
-			if p == nil || p.TimeSeries == nil {
-				continue
-			}
-			pp := "objectTypes." + otName + ".properties." + propName + ".timeseries"
-			if p.TimeSeries.FunctionRef != "" {
-				if c.out.FunctionTypes[p.TimeSeries.FunctionRef] == nil {
-					c.errf("OT029", p.Pos, pp+".functionRef", "timeseries functionRef %q is not a declared functionType%s", p.TimeSeries.FunctionRef, didYouMean(p.TimeSeries.FunctionRef, keys(c.out.FunctionTypes)))
-				}
-			}
-		}
-	}
-}
-
 func (c *compiler) assignColumns(p string, ot *ObjectType) {
 	owner := map[string]string{}
 	singleDS := ot.Datasource

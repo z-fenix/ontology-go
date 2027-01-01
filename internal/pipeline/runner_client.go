@@ -430,3 +430,50 @@ func (c *RunnerClient) QueryDataset(ctx context.Context, req RunnerDatasetQueryR
 	}
 	return &out, nil
 }
+
+// RunnerTimeSeriesPoint is one timestamped point returned by pipeline-runner's DuckDB timeseries rollup.
+type RunnerTimeSeriesPoint struct {
+	Timestamp time.Time `json:"ts"`
+	Value     float64   `json:"value"`
+}
+
+// RunnerTimeSeriesRollupRequest asks pipeline-runner to perform a zero-network DuckDB vectorized
+// timeseries query/rollup against a managed Apache Iceberg dataset.
+type RunnerTimeSeriesRollupRequest struct {
+	OrgID           string     `json:"orgId,omitempty"`
+	Ontology        string     `json:"ontology,omitempty"`
+	Namespace       string     `json:"namespace"`
+	Dataset         string     `json:"dataset"`
+	Branch          string     `json:"branch,omitempty"`
+	FallbackToMain  bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID      SnapshotID `json:"snapshotId,omitempty"`
+	SeriesIDColumn  string     `json:"seriesIdColumn,omitempty"`
+	TimestampColumn string     `json:"timestampColumn,omitempty"`
+	ValueColumn     string     `json:"valueColumn,omitempty"`
+	SeriesIDs       []string   `json:"seriesIds"`
+	From            string     `json:"from"`
+	To              string     `json:"to"`
+	ToExclusive     bool       `json:"toExclusive,omitempty"`
+	BucketSeconds   int64      `json:"bucketSeconds,omitempty"`
+	Agg             string     `json:"agg,omitempty"`
+	LimitPerSeries  int        `json:"limitPerSeries,omitempty"`
+}
+
+// RunnerTimeSeriesRollupResult holds per-series points and truncation flags from DuckDB Iceberg rollup.
+type RunnerTimeSeriesRollupResult struct {
+	Dataset    string                             `json:"dataset"`
+	Branch     string                             `json:"branch"`
+	SnapshotID SnapshotID                         `json:"snapshotId"`
+	Series     map[string][]RunnerTimeSeriesPoint `json:"series"`
+	Truncated  map[string]bool                    `json:"truncated,omitempty"`
+	DurationMs int64                              `json:"durationMs"`
+}
+
+// TimeSeriesRollupDataset runs a vectorized read-only DuckDB timeseries rollup against an Iceberg dataset.
+func (c *RunnerClient) TimeSeriesRollupDataset(ctx context.Context, req RunnerTimeSeriesRollupRequest) (*RunnerTimeSeriesRollupResult, error) {
+	var out RunnerTimeSeriesRollupResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/timeseries-rollup", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

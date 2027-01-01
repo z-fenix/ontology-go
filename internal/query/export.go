@@ -27,6 +27,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -69,19 +70,26 @@ func defaultExportPolicy(orgID string) ExportPolicy {
 	}
 }
 
-// ExportJob records one synchronous or approval-gated CSV/Excel/Parquet export receipt.
+// ExportJob records one synchronous, approval-gated, or async streaming S3 CSV/Excel/Parquet export receipt.
 type ExportJob struct {
 	ID              string         `json:"id"`
 	OrgID           string         `json:"orgId"`
 	Ontology        string         `json:"ontology"`
 	ObjectType      string         `json:"objectType"`
 	Format          string         `json:"format"` // csv | xlsx | parquet
+	Mode            string         `json:"mode"`   // sync | async_stream
 	RowCount        int            `json:"rowCount"`
+	ProcessedRows   int64          `json:"processedRows"`
+	TotalEstimated  int64          `json:"totalEstimated"`
+	LastCursor      string         `json:"lastCursor,omitempty"`
+	S3Key           string         `json:"s3Key,omitempty"`
+	ByteSize        int64          `json:"byteSize,omitempty"`
+	ErrorSummary    string         `json:"errorSummary,omitempty"`
 	RedactedColumns []string       `json:"redactedColumns"`
 	MarkingsSeen    []string       `json:"markingsSeen"`
 	WatermarkDigest string         `json:"watermarkDigest"`
 	Justification   string         `json:"justification,omitempty"`
-	Status          string         `json:"status"` // PENDING_APPROVAL | APPROVED | COMPLETED | REJECTED
+	Status          string         `json:"status"` // PENDING_APPROVAL | APPROVED | RUNNING | COMPLETED | FAILED | REJECTED
 	RequestedBy     string         `json:"requestedBy"`
 	ApprovedBy      string         `json:"approvedBy,omitempty"`
 	DecisionNote    string         `json:"decisionNote,omitempty"`
@@ -89,6 +97,15 @@ type ExportJob struct {
 	CreatedAt       time.Time      `json:"createdAt"`
 	UpdatedAt       time.Time      `json:"updatedAt"`
 	CompletedAt     *time.Time     `json:"completedAt,omitempty"`
+}
+
+// StreamingExportStore extends ExportStore with async streaming S3 progress and failure persistence.
+type StreamingExportStore interface {
+	ExportStore
+	UpdateExportJobProgress(ctx context.Context, ontology, id string, processedRows int64, lastCursor string, redacted, markings []string) error
+	CompleteStreamExportJob(ctx context.Context, ontology, id string, rowCount int, processedRows int64, redacted, markings []string, digest, s3Key string, byteSize int64) (*ExportJob, error)
+	FailExportJob(ctx context.Context, ontology, id, errSummary string) error
+	MarkExportJobRunning(ctx context.Context, ontology, id string) (*ExportJob, error)
 }
 
 // ExportStore persists export jobs and reads tenant export governance policies.
@@ -159,6 +176,9 @@ func (p *PGExportStore) CreateExportJob(ctx context.Context, job ExportJob) (*Ex
 	if job.MarkingsSeen == nil {
 		job.MarkingsSeen = []string{}
 	}
+	if job.Mode == "" {
+		job.Mode = "sync"
+	}
 	payloadRaw, _ := json.Marshal(job.RequestPayload)
 	if len(payloadRaw) == 0 || string(payloadRaw) == "null" {
 		payloadRaw = []byte("{}")
@@ -166,14 +186,16 @@ func (p *PGExportStore) CreateExportJob(ctx context.Context, job ExportJob) (*Ex
 	err := tenant.WithTx(tenant.WithOrg(ctx, job.OrgID), p.DB, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 INSERT INTO query.export_job (
-  id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
+  id, org_id, ontology, object_type, format, mode, row_count, processed_rows, total_estimated,
+  last_cursor, s3_key, byte_size, error_summary, redacted_columns, markings_seen,
   watermark_digest, justification, status, requested_by, approved_by, decision_note,
   request_payload, created_at, updated_at, completed_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-			job.ID, job.OrgID, job.Ontology, job.ObjectType, job.Format, job.RowCount,
-			job.RedactedColumns, job.MarkingsSeen, job.WatermarkDigest, job.Justification,
-			job.Status, job.RequestedBy, job.ApprovedBy, job.DecisionNote,
-			payloadRaw, job.CreatedAt, job.UpdatedAt, job.CompletedAt)
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+			job.ID, job.OrgID, job.Ontology, job.ObjectType, job.Format, job.Mode,
+			job.RowCount, job.ProcessedRows, job.TotalEstimated, job.LastCursor, job.S3Key,
+			job.ByteSize, job.ErrorSummary, job.RedactedColumns, job.MarkingsSeen,
+			job.WatermarkDigest, job.Justification, job.Status, job.RequestedBy,
+			job.ApprovedBy, job.DecisionNote, payloadRaw, job.CreatedAt, job.UpdatedAt, job.CompletedAt)
 		return err
 	})
 	if err != nil {
@@ -182,19 +204,29 @@ INSERT INTO query.export_job (
 	return &job, nil
 }
 
+const exportJobSelectCols = `
+id, org_id, ontology, object_type, format, mode, row_count, processed_rows, total_estimated,
+last_cursor, s3_key, byte_size, error_summary, redacted_columns, markings_seen,
+watermark_digest, justification, status, requested_by, approved_by, decision_note,
+request_payload, created_at, updated_at, completed_at`
+
 func scanExportJob(row pgx.Row) (*ExportJob, error) {
 	var j ExportJob
 	var payloadRaw []byte
 	if err := row.Scan(
-		&j.ID, &j.OrgID, &j.Ontology, &j.ObjectType, &j.Format, &j.RowCount,
-		&j.RedactedColumns, &j.MarkingsSeen, &j.WatermarkDigest, &j.Justification,
-		&j.Status, &j.RequestedBy, &j.ApprovedBy, &j.DecisionNote,
-		&payloadRaw, &j.CreatedAt, &j.UpdatedAt, &j.CompletedAt,
+		&j.ID, &j.OrgID, &j.Ontology, &j.ObjectType, &j.Format, &j.Mode,
+		&j.RowCount, &j.ProcessedRows, &j.TotalEstimated, &j.LastCursor, &j.S3Key,
+		&j.ByteSize, &j.ErrorSummary, &j.RedactedColumns, &j.MarkingsSeen,
+		&j.WatermarkDigest, &j.Justification, &j.Status, &j.RequestedBy,
+		&j.ApprovedBy, &j.DecisionNote, &payloadRaw, &j.CreatedAt, &j.UpdatedAt, &j.CompletedAt,
 	); err != nil {
 		return nil, err
 	}
 	if len(payloadRaw) > 0 {
 		_ = json.Unmarshal(payloadRaw, &j.RequestPayload)
+	}
+	if j.Mode == "" {
+		j.Mode = "sync"
 	}
 	if j.RedactedColumns == nil {
 		j.RedactedColumns = []string{}
@@ -210,9 +242,7 @@ func (p *PGExportStore) GetExportJob(ctx context.Context, ontology, id string) (
 	var out *ExportJob
 	err := tenant.WithReadTx(ctx, p.DB, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
-SELECT id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
-       watermark_digest, justification, status, requested_by, approved_by, decision_note,
-       request_payload, created_at, updated_at, completed_at
+SELECT `+exportJobSelectCols+`
 FROM query.export_job
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id)
 		j, err := scanExportJob(row)
@@ -239,17 +269,13 @@ func (p *PGExportStore) ListExportJobs(ctx context.Context, ontology, actor stri
 		var err error
 		if isAdmin {
 			rows, err = tx.Query(ctx, `
-SELECT id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
-       watermark_digest, justification, status, requested_by, approved_by, decision_note,
-       request_payload, created_at, updated_at, completed_at
+SELECT `+exportJobSelectCols+`
 FROM query.export_job
 WHERE org_id = $1 AND ($2 = '' OR ontology = $2)
 ORDER BY created_at DESC LIMIT $3`, orgID, ontology, limit)
 		} else {
 			rows, err = tx.Query(ctx, `
-SELECT id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
-       watermark_digest, justification, status, requested_by, approved_by, decision_note,
-       request_payload, created_at, updated_at, completed_at
+SELECT `+exportJobSelectCols+`
 FROM query.export_job
 WHERE org_id = $1 AND ($2 = '' OR ontology = $2) AND requested_by = $3
 ORDER BY created_at DESC LIMIT $4`, orgID, ontology, actor, limit)
@@ -278,9 +304,7 @@ func (p *PGExportStore) DecideExportJob(ctx context.Context, ontology, id, appro
 UPDATE query.export_job
 SET status = $4, approved_by = $5, decision_note = $6, updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3 AND status = 'PENDING_APPROVAL'
-RETURNING id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
-          watermark_digest, justification, status, requested_by, approved_by, decision_note,
-          request_payload, created_at, updated_at, completed_at`,
+RETURNING `+exportJobSelectCols,
 			orgID, ontology, id, status, approver, note)
 		j, err := scanExportJob(row)
 		if err != nil {
@@ -307,12 +331,10 @@ func (p *PGExportStore) CompleteExportJob(ctx context.Context, ontology, id stri
 	err := tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 UPDATE query.export_job
-SET status = 'COMPLETED', row_count = $4, redacted_columns = $5, markings_seen = $6,
+SET status = 'COMPLETED', row_count = $4, processed_rows = $4, redacted_columns = $5, markings_seen = $6,
     watermark_digest = $7, completed_at = now(), updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
-RETURNING id, org_id, ontology, object_type, format, row_count, redacted_columns, markings_seen,
-          watermark_digest, justification, status, requested_by, approved_by, decision_note,
-          request_payload, created_at, updated_at, completed_at`,
+RETURNING `+exportJobSelectCols,
 			orgID, ontology, id, rowCount, redacted, markings, digest)
 		j, err := scanExportJob(row)
 		if err != nil {
@@ -322,6 +344,84 @@ RETURNING id, org_id, ontology, object_type, format, row_count, redacted_columns
 		return nil
 	})
 	return out, err
+}
+
+func (p *PGExportStore) MarkExportJobRunning(ctx context.Context, ontology, id string) (*ExportJob, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var out *ExportJob
+	err := tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+UPDATE query.export_job
+SET status = 'RUNNING', error_summary = '', updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING `+exportJobSelectCols, orgID, ontology, id)
+		j, err := scanExportJob(row)
+		if err != nil {
+			return err
+		}
+		out = j
+		return nil
+	})
+	return out, err
+}
+
+func (p *PGExportStore) UpdateExportJobProgress(ctx context.Context, ontology, id string, processedRows int64, lastCursor string, redacted, markings []string) error {
+	orgID := tenant.OrgFrom(ctx)
+	if redacted == nil {
+		redacted = []string{}
+	}
+	if markings == nil {
+		markings = []string{}
+	}
+	return tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE query.export_job
+SET processed_rows = $4, last_cursor = $5, redacted_columns = $6, markings_seen = $7, updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id, processedRows, lastCursor, redacted, markings)
+		return err
+	})
+}
+
+func (p *PGExportStore) CompleteStreamExportJob(ctx context.Context, ontology, id string, rowCount int, processedRows int64, redacted, markings []string, digest, s3Key string, byteSize int64) (*ExportJob, error) {
+	orgID := tenant.OrgFrom(ctx)
+	if redacted == nil {
+		redacted = []string{}
+	}
+	if markings == nil {
+		markings = []string{}
+	}
+	var out *ExportJob
+	err := tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+UPDATE query.export_job
+SET status = 'COMPLETED', row_count = $4, processed_rows = $5, redacted_columns = $6,
+    markings_seen = $7, watermark_digest = $8, s3_key = $9, byte_size = $10,
+    error_summary = '', completed_at = now(), updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING `+exportJobSelectCols,
+			orgID, ontology, id, rowCount, processedRows, redacted, markings, digest, s3Key, byteSize)
+		j, err := scanExportJob(row)
+		if err != nil {
+			return err
+		}
+		out = j
+		return nil
+	})
+	return out, err
+}
+
+func (p *PGExportStore) FailExportJob(ctx context.Context, ontology, id, errSummary string) error {
+	orgID := tenant.OrgFrom(ctx)
+	if len(errSummary) > 1000 {
+		errSummary = errSummary[:1000]
+	}
+	return tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE query.export_job
+SET status = 'FAILED', error_summary = $4, updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id, errSummary)
+		return err
+	})
 }
 
 // MemExportStore is an in-memory ExportStore used in unit tests when no DB pool is attached.
@@ -437,6 +537,7 @@ func (m *MemExportStore) CompleteExportJob(ctx context.Context, ontology, id str
 	now := time.Now().UTC()
 	j.Status = "COMPLETED"
 	j.RowCount = rowCount
+	j.ProcessedRows = int64(rowCount)
 	j.RedactedColumns = redacted
 	j.MarkingsSeen = markings
 	j.WatermarkDigest = digest
@@ -447,12 +548,86 @@ func (m *MemExportStore) CompleteExportJob(ctx context.Context, ontology, id str
 	return &cp, nil
 }
 
+func (m *MemExportStore) MarkExportJobRunning(ctx context.Context, ontology, id string) (*ExportJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
+	j, ok := m.jobs[k]
+	if !ok {
+		return nil, apperr.New(http.StatusNotFound, "EXPORT_JOB_NOT_FOUND", "export job %q not found", id)
+	}
+	j.Status = "RUNNING"
+	j.ErrorSummary = ""
+	j.UpdatedAt = time.Now().UTC()
+	m.jobs[k] = j
+	cp := j
+	return &cp, nil
+}
+
+func (m *MemExportStore) UpdateExportJobProgress(ctx context.Context, ontology, id string, processedRows int64, lastCursor string, redacted, markings []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
+	j, ok := m.jobs[k]
+	if !ok {
+		return nil
+	}
+	j.ProcessedRows = processedRows
+	j.LastCursor = lastCursor
+	j.RedactedColumns = redacted
+	j.MarkingsSeen = markings
+	j.UpdatedAt = time.Now().UTC()
+	m.jobs[k] = j
+	return nil
+}
+
+func (m *MemExportStore) CompleteStreamExportJob(ctx context.Context, ontology, id string, rowCount int, processedRows int64, redacted, markings []string, digest, s3Key string, byteSize int64) (*ExportJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
+	j, ok := m.jobs[k]
+	if !ok {
+		return nil, apperr.New(http.StatusNotFound, "EXPORT_JOB_NOT_FOUND", "export job %q not found", id)
+	}
+	now := time.Now().UTC()
+	j.Status = "COMPLETED"
+	j.RowCount = rowCount
+	j.ProcessedRows = processedRows
+	j.RedactedColumns = redacted
+	j.MarkingsSeen = markings
+	j.WatermarkDigest = digest
+	j.S3Key = s3Key
+	j.ByteSize = byteSize
+	j.ErrorSummary = ""
+	j.CompletedAt = &now
+	j.UpdatedAt = now
+	m.jobs[k] = j
+	cp := j
+	return &cp, nil
+}
+
+func (m *MemExportStore) FailExportJob(ctx context.Context, ontology, id, errSummary string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
+	j, ok := m.jobs[k]
+	if !ok {
+		return nil
+	}
+	j.Status = "FAILED"
+	j.ErrorSummary = errSummary
+	j.UpdatedAt = time.Now().UTC()
+	m.jobs[k] = j
+	return nil
+}
+
 // ExportRequest configures one governed CSV, Excel, or Apache Parquet export over an ObjectType, ObjectSet AST, or SavedObjectSet.
 type ExportRequest struct {
 	ObjectType       string                 `json:"objectType,omitempty"`
 	ObjectSet        *objstore.ObjectSetDef `json:"objectSet,omitempty"`
 	SavedObjectSetID string                 `json:"savedObjectSetId,omitempty"`
-	Format           string                 `json:"format"` // csv (default) | xlsx | parquet
+	Format           string                 `json:"format"`         // csv (default) | xlsx | parquet
+	Mode             string                 `json:"mode,omitempty"` // sync (default) | async_stream
 	Columns          []string               `json:"columns,omitempty"`
 	Where            *objstore.Where        `json:"where,omitempty"`
 	OrderBy          []objstore.OrderBy     `json:"orderBy,omitempty"`
@@ -465,6 +640,7 @@ type ExportRequest struct {
 // ExportOutcome is returned by Service.ExportObjects.
 type ExportOutcome struct {
 	PendingApproval bool
+	AsyncStream     bool
 	Job             *ExportJob
 	Filename        string
 	ContentType     string
@@ -500,6 +676,16 @@ func (s *Service) ExportObjects(ctx context.Context, c Caller, req ExportRequest
 	}
 	if format != "csv" && format != "xlsx" && format != "parquet" {
 		return nil, apperr.BadRequest("INVALID_EXPORT_FORMAT", "format must be 'csv', 'xlsx', or 'parquet', got %q", req.Format)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "sync"
+	}
+	if mode != "sync" && mode != "async_stream" {
+		return nil, apperr.BadRequest("INVALID_EXPORT_MODE", "mode must be 'sync' or 'async_stream', got %q", req.Mode)
+	}
+	if mode == "async_stream" {
+		return s.startAsyncStreamExport(ctx, c, ont, format, req)
 	}
 
 	orgID := c.OrgID
@@ -1224,6 +1410,14 @@ func (h *Handler) executeExportHTTP(w http.ResponseWriter, r *http.Request, c Ca
 		})
 		return
 	}
+	if out.AsyncStream {
+		setVersion(w, out.OntologyVersion)
+		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"status": out.Job.Status,
+			"job":    out.Job,
+		})
+		return
+	}
 	// Strictly record into audit.read_log(channel='export') BEFORE writing export bytes (fail-closed on sensitive!).
 	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
 		Channel:        ExportAuditChannel,
@@ -1370,7 +1564,34 @@ func (h *Handler) decideExportJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if body.Approve && strings.EqualFold(updated.Mode, "async_stream") {
+		if launched, lerr := h.Service.LaunchApprovedAsyncStreamExport(ctx, c, ont, updated); lerr == nil && launched != nil {
+			updated = launched
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"job": updated})
+}
+
+func (h *Handler) getExportJob(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ctx := callerCtx(r.Context(), c)
+	ont := chi.URLParam(r, "ont")
+	jobID := chi.URLParam(r, "jobId")
+	job, err := h.Service.exportStore().GetExportJob(ctx, ont, jobID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	isAdmin := auth.IsPlatformAdmin(auth.Principal{ID: c.ID, Groups: c.Groups, Roles: c.Roles})
+	if !isAdmin && !strings.EqualFold(job.RequestedBy, c.ID) {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "only the requester or a platform admin may inspect this export job"))
+		return
+	}
+	views := decorateExportJobs([]ExportJob{*job}, c.ID, isAdmin)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"job": views[0]})
 }
 
 func (h *Handler) downloadApprovedExportJob(w http.ResponseWriter, r *http.Request) {
@@ -1389,6 +1610,17 @@ func (h *Handler) downloadApprovedExportJob(w http.ResponseWriter, r *http.Reque
 	isAdmin := auth.IsPlatformAdmin(auth.Principal{ID: c.ID, Groups: c.Groups, Roles: c.Roles})
 	if !isAdmin && !strings.EqualFold(job.RequestedBy, c.ID) {
 		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "only the requester or a platform admin may download this export job"))
+		return
+	}
+	// Strictly re-verify dual-mode CBAC Markings on download so revoked markings block artifact access immediately!
+	if len(job.MarkingsSeen) > 0 && !authz.SatisfiesMarkings(c.Markings, job.MarkingsSeen) {
+		err := apperr.New(http.StatusForbidden, "MARKING_NOT_HELD", "caller lacks required markings %v to download export %q", job.MarkingsSeen, job.ID)
+		h.recordDeniedRead(r, c, "EXPORT_DOWNLOAD", job.ObjectType, job.ID, err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if job.S3Key != "" && job.Status == "COMPLETED" {
+		h.downloadStreamedExportArtifact(w, r, c, job)
 		return
 	}
 	if job.Status != "APPROVED" && job.Status != "COMPLETED" {

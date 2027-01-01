@@ -761,6 +761,25 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "steps" must be a non-empty array`}
 		}
 		return backendResult(backend.TimeSeriesFormula(ctx, h, args)), nil
+	case ToolBatchTimeSeriesPoints:
+		items, ok := args["items"].([]any)
+		if !ok || len(items) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "items" must be a non-empty array`}
+		}
+		return backendResult(backend.BatchTimeSeriesPoints(ctx, h, args)), nil
+	case ToolSuggestObjects:
+		if strings.TrimSpace(str(args, "prefix")) == "" {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "prefix" is required`}
+		}
+		typ := strings.TrimSpace(str(args, "objectType"))
+		body := map[string]any{}
+		for k, v := range args {
+			if k == "objectType" {
+				continue
+			}
+			body[k] = v
+		}
+		return backendResult(backend.SuggestObjects(ctx, h, typ, body)), nil
 	case ToolTimeSeriesRollup:
 		osMap, ok := args["objectSet"].(map[string]any)
 		if !ok || len(osMap) == 0 {

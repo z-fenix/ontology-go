@@ -889,6 +889,16 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"requestBody": jsonBody(ref("ContextRequest")),
 		"responses":   mergeM(m{"200": okResponse("Subgraph context package.", ref("ContextResult"))}, stdErrors()),
 	}}
+	paths[base+"/objects/suggest"] = m{"servers": querySrv, "post": m{
+		"operationId": "suggestObjects", "summary": "Security-trimmed prefix and fuzzy autocomplete across authorized object types", "tags": []string{"objectSets"},
+		"requestBody": jsonBody(m{"type": "object", "required": []string{"prefix"}, "properties": m{"prefix": m{"type": "string"}, "objectTypes": m{"type": "array", "items": m{"type": "string"}}, "interfaceType": m{"type": "string"}, "fuzzy": m{"type": "boolean"}, "limit": m{"type": "integer"}}}),
+		"responses":   mergeM(m{"200": okResponse("Autocomplete suggestions.", m{"type": "object", "additionalProperties": true})}, stdErrors()),
+	}}
+	paths[base+"/timeseries/batch-points"] = m{"servers": querySrv, "post": m{
+		"operationId": "batchTimeSeriesPoints", "summary": "Vectorized batch retrieval of up to 100 authorized object timeseries properties", "tags": []string{"objectSets"},
+		"requestBody": jsonBody(m{"type": "object", "required": []string{"items"}, "properties": m{"items": m{"type": "array", "items": m{"type": "object"}}, "from": m{"type": "string"}, "to": m{"type": "string"}, "interval": m{"type": "string"}, "agg": m{"type": "string"}, "limit": m{"type": "integer"}}}),
+		"responses":   mergeM(m{"200": okResponse("Ordered batch timeseries points.", m{"type": "object", "additionalProperties": true})}, stdErrors()),
+	}}
 
 	// S3 Attachments.
 	attIDParam := m{"name": "attachmentId", "in": "path", "required": true, "schema": m{"type": "string"}}

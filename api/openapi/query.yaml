@@ -1874,6 +1874,91 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/suggest:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: suggestObjects
+      summary: Security-trimmed prefix and fuzzy autocomplete across authorized ObjectTypes or an InterfaceType
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prefix]
+              properties:
+                prefix:
+                  type: string
+                objectTypes:
+                  type: array
+                  items: { type: string }
+                interfaceType:
+                  type: string
+                fuzzy:
+                  type: boolean
+                limit:
+                  type: integer
+                ontologyVersion:
+                  type: integer
+      responses:
+        '200':
+          description: Ranked security-trimmed suggestions built strictly from caller-visible fields.
+        '400':
+          description: Missing prefix or unknown type.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/objects/{type}/suggest:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: suggestObjectsOfType
+      summary: Security-trimmed prefix and fuzzy autocomplete scoped to one ObjectType with optional scalar Where filter
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prefix]
+              properties:
+                prefix:
+                  type: string
+                where:
+                  type: object
+                  additionalProperties: true
+                fuzzy:
+                  type: boolean
+                limit:
+                  type: integer
+                ontologyVersion:
+                  type: integer
+      responses:
+        '200':
+          description: Ranked security-trimmed suggestions for the requested ObjectType.
+        '400':
+          description: Missing prefix or invalid filter.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/objects/search/hybrid:
     parameters:
     - name: ont
@@ -4340,6 +4425,30 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /api/v1/ontologies/{ont}/exports/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getExportJob
+      summary: Inspect status, streaming row progress, byte size, and compliance metadata of an export job
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Export job details.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/exports/{jobId}/decide:
     parameters:
     - name: ont
@@ -4374,14 +4483,22 @@ paths:
       required: true
       schema:
         type: string
+    - name: presign
+      in: query
+      required: false
+      description: When true for completed async_stream jobs, return a JSON presigned S3 download URL instead of proxying bytes.
+      schema:
+        type: boolean
     get:
       operationId: downloadApprovedExportJob
-      summary: Download an approved watermarked export job (re-evaluated live under caller permissions)
+      summary: Download an approved or completed watermarked export job (re-verifies caller Markings on every download)
       tags:
       - objects
       responses:
         '200':
-          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream.
+          description: Watermarked CSV, XLSX, or Apache Parquet attachment stream (or presigned S3 download descriptor when presign=true).
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/graph/shortestPath:
     parameters:
     - name: ont
@@ -4536,6 +4653,53 @@ paths:
           description: Invalid objectType/pk or time range.
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/timeseries/batch-points:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: timeseriesBatchPoints
+      summary: Vectorized batch retrieval of up to 100 authorized object timeseries properties (supports hosted Iceberg, PostgreSQL, MySQL, ClickHouse, MSSQL, HTTP, FunctionRef, and declarative derived formulas)
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [objectType, pk, property]
+                    properties:
+                      objectType: { type: string }
+                      pk: { type: string }
+                      property: { type: string }
+                      from: { type: string }
+                      to: { type: string }
+                      interval: { type: string }
+                      agg: { type: string }
+                      limit: { type: integer }
+                from: { type: string }
+                to: { type: string }
+                interval: { type: string }
+                agg: { type: string }
+                limit: { type: integer }
+                ontologyVersion: { type: integer }
+      responses:
+        '200':
+          description: Ordered per-item timeseries point arrays (or per-item authorization/not-found errors).
+        '400':
+          description: Empty or oversized batch request.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/timeseries/rollup:
     parameters:
     - name: ont

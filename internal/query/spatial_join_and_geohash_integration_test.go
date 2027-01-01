@@ -53,7 +53,7 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
   connectors:
     extPg:
       kind: postgres
-      dsnRef: env://EXT_PG
+      dsnRef: env://ONTO_DB_DSN
 `)},
 		"objects.yaml": {Data: []byte(`objectTypes:
   - apiName: StormZone
@@ -213,6 +213,7 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 		Authz:      fgaDeny,
 		Clearances: authz.Clearances{},
 		Compass:    compassguard.New(pool),
+		Virtual:    NewVirtualTableExecutor(nil, pool),
 	}
 
 	hqCaller := Caller{ID: "hq_ops", OrgID: orgA, Kind: "USER", Clearance: "CONFIDENTIAL", Department: "HQ", Groups: []string{"hq_ops"}}
@@ -281,20 +282,58 @@ func TestSpatialSearchAroundGeohashClusteringSecurityAndScenarioOverlay(t *testi
 		t.Fatalf("expected 403 FIELD_NOT_PERMITTED, got %v", err)
 	}
 
-	// 4. Virtual table guardrail -> 400 VIRTUAL_SPATIAL_JOIN_UNSUPPORTED.
-	virtOS := objstore.ObjectSetDef{
+	// 4. Cross-storage VIRTUAL <-> MATERIALIZED spatialSearchAround (bounding box SQL pre-filter + exact geometry + dual-side authz).
+	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS public.v_radar (id TEXT PRIMARY KEY, pos JSONB)`); err != nil {
+		t.Fatalf("create virtual radar table: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS public.v_radar`) })
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE public.v_radar`); err != nil {
+		t.Fatalf("truncate v_radar: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+INSERT INTO public.v_radar (id, pos) VALUES
+  ('RADAR-SHA', '{"lat": 31.2304, "lon": 121.4737}'::jsonb),
+  ('RADAR-FAR', '{"lat": 48.8566, "lon": 2.3522}'::jsonb)`); err != nil {
+		t.Fatalf("seed v_radar: %v", err)
+	}
+	dist5k := 5000.0
+	virtToMat := objstore.ObjectSetDef{
 		SpatialSearchAround: &objstore.SpatialSearchAroundObjectSet{
-			Source:      objstore.ObjectSetDef{Base: &objstore.BaseObjectSet{ObjectType: "VirtualRadar"}},
-			SourceField: "pos",
-			TargetType:  "Aircraft",
-			TargetField: "currentPosition",
-			Predicate:   "intersects",
+			Source:         objstore.ObjectSetDef{Base: &objstore.BaseObjectSet{ObjectType: "VirtualRadar"}},
+			SourceField:    "pos",
+			TargetType:     "Aircraft",
+			TargetField:    "currentPosition",
+			Predicate:      "withinDistance",
+			DistanceMeters: &dist5k,
 		},
 	}
-	if _, err := svc.ObjectSetSearch(ctxA, hqCaller, ObjectSetSearchRequest{ObjectSet: virtOS}); err == nil {
-		t.Fatal("expected 400 VIRTUAL_SPATIAL_JOIN_UNSUPPORTED")
-	} else if ae, ok := err.(*apperr.Error); !ok || ae.HTTPStatus != http.StatusBadRequest || ae.Code != "VIRTUAL_SPATIAL_JOIN_UNSUPPORTED" {
-		t.Fatalf("expected 400 VIRTUAL_SPATIAL_JOIN_UNSUPPORTED, got %v", err)
+	v2mPage, err := svc.ObjectSetSearch(ctxA, hqCaller, ObjectSetSearchRequest{ObjectSet: virtToMat})
+	if err != nil {
+		t.Fatalf("VIRTUAL -> MATERIALIZED spatialSearchAround failed: %v", err)
+	}
+	if len(v2mPage.Data) != 1 || v2mPage.Data[0].PK != "AC-IN-SHA" {
+		t.Fatalf("expected [AC-IN-SHA] from VIRTUAL->MATERIALIZED join (with OpenFGA denying AC-IN-SHA-DENY), got %+v", v2mPage.Data)
+	}
+	matToVirt := objstore.ObjectSetDef{
+		SpatialSearchAround: &objstore.SpatialSearchAroundObjectSet{
+			Source:      objstore.ObjectSetDef{Base: &objstore.BaseObjectSet{ObjectType: "StormZone"}},
+			SourceField: "boundary",
+			TargetType:  "VirtualRadar",
+			TargetField: "pos",
+			Predicate:   "within",
+		},
+	}
+	m2vPage, err := svc.ObjectSetSearch(ctxA, hqCaller, ObjectSetSearchRequest{ObjectSet: matToVirt})
+	if err != nil {
+		t.Fatalf("MATERIALIZED -> VIRTUAL spatialSearchAround failed: %v", err)
+	}
+	if len(m2vPage.Data) != 1 || m2vPage.Data[0].PK != "RADAR-SHA" {
+		t.Fatalf("expected [RADAR-SHA] from MATERIALIZED->VIRTUAL join, got %+v", m2vPage.Data)
+	}
+	if _, err := svc.ObjectSetSearch(ctxA, lowClearanceCaller, ObjectSetSearchRequest{ObjectSet: matToVirt}); err == nil {
+		t.Fatal("expected 403 FIELD_NOT_PERMITTED for low-clearance caller on MATERIALIZED->VIRTUAL join")
+	} else if ae, ok := err.(*apperr.Error); !ok || ae.HTTPStatus != http.StatusForbidden || ae.Code != "FIELD_NOT_PERMITTED" {
+		t.Fatalf("expected 403 FIELD_NOT_PERMITTED, got %v", err)
 	}
 
 	// 5. X-Onto-Scenario CoW pure-Go spatial overlay: move AC-NEAR-SHA deep inside Shanghai zone and delete AC-IN-BJS.

@@ -592,3 +592,41 @@ type DatasetQueryResult struct {
 	Rows       [][]any    `json:"rows"`
 	DurationMs int64      `json:"durationMs"`
 }
+
+// TimeSeriesPoint is one timestamped telemetry sample returned by vectorized DuckDB dataset rollups.
+type TimeSeriesPoint struct {
+	Timestamp time.Time `json:"ts"`
+	Value     float64   `json:"value"`
+}
+
+// TimeSeriesRollupRequest asks pipeline-runner to perform a read-only zero-network DuckDB vectorized
+// timeseries query/rollup over a managed Apache Iceberg dataset snapshot.
+type TimeSeriesRollupRequest struct {
+	OrgID           string     `json:"orgId,omitempty"`
+	Ontology        string     `json:"ontology,omitempty"`
+	Namespace       string     `json:"namespace"`
+	Dataset         string     `json:"dataset"`
+	Branch          string     `json:"branch,omitempty"`
+	FallbackToMain  bool       `json:"fallbackToMain,omitempty"`
+	SnapshotID      SnapshotID `json:"snapshotId,omitempty"`
+	SeriesIDColumn  string     `json:"seriesIdColumn,omitempty"`
+	TimestampColumn string     `json:"timestampColumn,omitempty"`
+	ValueColumn     string     `json:"valueColumn,omitempty"`
+	SeriesIDs       []string   `json:"seriesIds"`
+	From            string     `json:"from"`
+	To              string     `json:"to"`
+	ToExclusive     bool       `json:"toExclusive,omitempty"`
+	BucketSeconds   int64      `json:"bucketSeconds,omitempty"`
+	Agg             string     `json:"agg,omitempty"` // raw | avg | min | max | sum | last | count
+	LimitPerSeries  int        `json:"limitPerSeries,omitempty"`
+}
+
+// TimeSeriesRollupResult returns vectorized per-series points and truncation flags.
+type TimeSeriesRollupResult struct {
+	Dataset    string                       `json:"dataset"`
+	Branch     string                       `json:"branch"`
+	SnapshotID SnapshotID                   `json:"snapshotId"`
+	Series     map[string][]TimeSeriesPoint `json:"series"`
+	Truncated  map[string]bool              `json:"truncated,omitempty"`
+	DurationMs int64                        `json:"durationMs"`
+}

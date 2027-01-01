@@ -30,6 +30,7 @@ type Service struct {
 	codeGen              *idgen.Engine
 	indexes              *IndexBuilder
 	backfillWorker       *MigrationBackfillWorker
+	vectorBackfillWorker *VectorBackfillWorker
 	syncBackfillRowLimit int64
 	backfillBatchSize    int
 	pipelines            *pipeline.Executor
@@ -116,6 +117,9 @@ func (s *Service) SetConnectorDiscoverer(fn ConnectorDiscoverer) { s.discoverFn 
 
 // SetMigrationBackfillWorker attaches the background worker woken when large tables enqueue backfill jobs.
 func (s *Service) SetMigrationBackfillWorker(w *MigrationBackfillWorker) { s.backfillWorker = w }
+
+// SetVectorBackfillWorker attaches the background resumable vector re-embedding worker.
+func (s *Service) SetVectorBackfillWorker(w *VectorBackfillWorker) { s.vectorBackfillWorker = w }
 
 // SetMigrationBackfillLimits overrides the sync row limit (default 10000) and batch size (default 5000).
 func (s *Service) SetMigrationBackfillLimits(syncLimit int64, batchSize int) {

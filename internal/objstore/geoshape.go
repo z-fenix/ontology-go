@@ -48,6 +48,34 @@ func (g *GeoShape) MarshalGeoJSON() (string, error) {
 	return string(b), nil
 }
 
+// Bounds returns the WGS84 axis-aligned bounding box (minLon, minLat, maxLon, maxLat) of g.
+func (g *GeoShape) Bounds() (minLon, minLat, maxLon, maxLat float64, ok bool) {
+	if g == nil {
+		return 0, 0, 0, 0, false
+	}
+	verts := g.allVertices()
+	if len(verts) == 0 {
+		return 0, 0, 0, 0, false
+	}
+	minLon, maxLon = verts[0][0], verts[0][0]
+	minLat, maxLat = verts[0][1], verts[0][1]
+	for _, v := range verts[1:] {
+		if v[0] < minLon {
+			minLon = v[0]
+		}
+		if v[0] > maxLon {
+			maxLon = v[0]
+		}
+		if v[1] < minLat {
+			minLat = v[1]
+		}
+		if v[1] > maxLat {
+			maxLat = v[1]
+		}
+	}
+	return minLon, minLat, maxLon, maxLat, true
+}
+
 // ParseGeoShapeValue validates a GeoJSON Point, LineString, Polygon, or MultiPolygon in WGS84.
 // Rejects out-of-range coordinates, unclosed rings, degenerate rings, and self-intersecting rings.
 func ParseGeoShapeValue(v any) (*GeoShape, error) {

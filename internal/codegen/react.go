@@ -1056,6 +1056,121 @@ export function useTimeSeriesRollup(
   return { data, loading, error, refetch: load };
 }
 
+/** Vectorized batch retrieval of up to 100 authorized object timeseries properties. */
+export function useBatchTimeSeriesPoints(
+  req: TimeSeriesBatchPointsRequest | null | undefined,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<TimeSeriesBatchPointsResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req && req.items && req.items.length > 0);
+  const reqKey = stableKey(req);
+  const [data, setData] = useState<TimeSeriesBatchPointsResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.timeseries.batchPoints(reqRef.current));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client.timeseries
+      .batchPoints(reqRef.current)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled]);
+
+  return { data, loading, error, refetch: load };
+}
+
+/** Security-trimmed prefix and fuzzy autocomplete across authorized object types. */
+export function useObjectSuggest(
+  req: SuggestObjectsRequest | null | undefined,
+  objectType?: string,
+  opts: OntologyHookOptions = {},
+): OntologyQueryState<SuggestObjectsResult> {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(req && req.prefix && req.prefix.trim().length > 0);
+  const reqKey = stableKey({ req, objectType });
+  const [data, setData] = useState<SuggestObjectsResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(enabled);
+  const [error, setError] = useState<Error | null>(null);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+
+  const load = useCallback(async () => {
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await client.suggestObjects(reqRef.current, objectType));
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setLoading(false);
+    }
+  }, [client, enabled, objectType]);
+
+  useEffect(() => {
+    let active = true;
+    if (!enabled || !reqRef.current) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    client
+      .suggestObjects(reqRef.current, objectType)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e : new Error(String(e)));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, reqKey, enabled, objectType]);
+
+  return { data, loading, error, refetch: load };
+}
+
 /** Runs an ephemeral or persisted What-If parameter grid sweep over an ActionType (<= 12 variants). */
 export function useScenarioSweep(
   req: ScenarioSweepRequest | null | undefined,
@@ -1449,6 +1564,10 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"ScheduleOptions",
 		"SearchRequest",
 		"SearchResultPage",
+		"TimeSeriesBatchItemRequest",
+		"TimeSeriesBatchPointsItem",
+		"TimeSeriesBatchPointsRequest",
+		"TimeSeriesBatchPointsResult",
 		"TimeSeriesFormulaRequest",
 		"TimeSeriesFormulaResult",
 		"TimeSeriesRollupBucket",
@@ -1456,6 +1575,9 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"TimeSeriesRollupRequest",
 		"TimeSeriesRollupResult",
 		"TimeWindow",
+		"ObjectSuggestion",
+		"SuggestObjectsRequest",
+		"SuggestObjectsResult",
 		"UndoActionOptions",
 		"UndoActionResult",
 		"WatchEvent",

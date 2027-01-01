@@ -135,13 +135,19 @@ func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk s
 	if cur == nil {
 		return nil, ont.Version, apperr.NotFound("%s %q not found", typ, pk)
 	}
-	hs, ok := s.Store.(HistoryStore)
-	if !ok {
+	var obj *objstore.Object
+	if ks, ok := s.Store.(TemporalKeysetReconstructor); ok {
+		obj, err = ks.ReconstructObjectAt(ctx, ont, typ, pk, asOf)
+		if err != nil {
+			return nil, ont.Version, queryErr(err)
+		}
+	} else if hs, ok := s.Store.(HistoryStore); ok {
+		obj, _, err = hs.GetObjectAtTimestamp(ctx, ont, typ, pk, asOf)
+		if err != nil {
+			return nil, ont.Version, err
+		}
+	} else {
 		return nil, ont.Version, apperr.New(http.StatusNotImplemented, "HISTORY_UNAVAILABLE", "object time-travel store is not configured")
-	}
-	obj, _, err := hs.GetObjectAtTimestamp(ctx, ont, typ, pk, asOf)
-	if err != nil {
-		return nil, ont.Version, err
 	}
 	if obj == nil {
 		return nil, ont.Version, apperr.NotFound("%s %q did not exist at %s", typ, pk, asOf.UTC().Format(time.RFC3339))

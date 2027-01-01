@@ -84,10 +84,19 @@ func (p *PgVectorSink) fitDim(v []float32) []float32 {
 	return out
 }
 
-// Upsert writes entries of an index.
+// Upsert writes entries of an index under the default property name (_default).
 func (p *PgVectorSink) Upsert(ctx context.Context, ix PgVectorIndex, docs []PgVectorDoc) error {
+	return p.UpsertForProperty(ctx, ix, defaultIndexProperty, docs)
+}
+
+// UpsertForProperty writes entries of an index for a specific property name (or _default).
+func (p *PgVectorSink) UpsertForProperty(ctx context.Context, ix PgVectorIndex, propName string, docs []PgVectorDoc) error {
 	if len(docs) == 0 {
 		return nil
+	}
+	propName = strings.TrimSpace(propName)
+	if propName == "" {
+		propName = defaultIndexProperty
 	}
 	return tenant.WithTx(ctx, p.DB, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
@@ -102,7 +111,7 @@ INSERT INTO obj_vector.object_embedding
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 ON CONFLICT (org_id, ontology, object_type, embedding_mode, pk, property_name) DO UPDATE SET
   source_text = EXCLUDED.source_text, embedding = EXCLUDED.embedding, updated_at = now()`,
-				tenant.OrgFrom(ctx), ix.Ontology, ix.ObjectType, ix.Mode, d.PK, defaultIndexProperty, d.SourceText, vec)
+				tenant.OrgFrom(ctx), ix.Ontology, ix.ObjectType, ix.Mode, d.PK, propName, d.SourceText, vec)
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})

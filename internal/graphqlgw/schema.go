@@ -51,6 +51,8 @@ type Backend interface {
 	SavedObjectSetAggregate(ctx context.Context, h http.Header, id string, body map[string]any) (map[string]any, error)
 	TimeSeriesFormula(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	TimeSeriesRollup(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	BatchTimeSeriesPoints(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	SuggestObjects(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	TimeSeriesCorrelate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	TimeSeriesEventsOverlay(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
 	AnalyzeProcessFlow(ctx context.Context, h http.Header, body map[string]any, scenarioID string) (map[string]any, error)
@@ -277,6 +279,8 @@ var reservedTypes = map[string]bool{
 	"TimeSeriesFormulaRefInput": true, "TimeSeriesFormulaStepInput": true,
 	"TimeSeriesFormulaPoint": true, "TimeWindow": true, "TimeSeriesFormulaSeries": true, "TimeSeriesFormulaResult": true,
 	"TimeSeriesRollupBucket": true, "TimeSeriesRollupGroup": true, "TimeSeriesRollupResult": true,
+	"TimeSeriesBatchItemInput": true, "TimeSeriesBatchPoint": true, "TimeSeriesBatchPointsItem": true, "TimeSeriesBatchPointsResult": true,
+	"ObjectSuggestion": true, "SuggestObjectsResult": true,
 	"ProcessFlowNode": true, "ProcessFlowEdge": true, "ProcessFlowVariant": true, "ProcessFlowSummary": true, "ProcessFlowResult": true,
 	"BatchActionError": true, "BatchActionItem": true, "BatchActionResult": true, "UndoActionResult": true,
 	"PropertyProvenance": true, "ObjectProvenance": true, "PolymorphicSearchHit": true, "PolymorphicSearchPage": true,
@@ -1564,6 +1568,132 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["limit"] = lim
 				}
 				out, err := be.TimeSeriesRollup(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	tsBatchItemInput := gql.NewInputObject(gql.InputObjectConfig{Name: "TimeSeriesBatchItemInput", Fields: gql.InputObjectConfigFieldMap{
+		"objectType": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"pk":         &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"property":   &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"from":       &gql.InputObjectFieldConfig{Type: gql.String},
+		"to":         &gql.InputObjectFieldConfig{Type: gql.String},
+		"interval":   &gql.InputObjectFieldConfig{Type: gql.String},
+		"agg":        &gql.InputObjectFieldConfig{Type: gql.String},
+		"limit":      &gql.InputObjectFieldConfig{Type: gql.Int},
+	}})
+	tsBatchPoint := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesBatchPoint", Fields: gql.Fields{
+		"ts":      &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("ts")},
+		"value":   &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("value")},
+		"quality": &gql.Field{Type: gql.String, Resolve: srcField("quality")},
+	}})
+	tsBatchItem := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesBatchPointsItem", Fields: gql.Fields{
+		"objectType": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("pk")},
+		"property":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("property")},
+		"seriesId":   &gql.Field{Type: gql.String, Resolve: srcField("seriesId")},
+		"source":     &gql.Field{Type: gql.String, Resolve: srcField("source")},
+		"unit":       &gql.Field{Type: gql.String, Resolve: srcField("unit")},
+		"dimension":  &gql.Field{Type: gql.String, Resolve: srcField("dimension")},
+		"interval":   &gql.Field{Type: gql.String, Resolve: srcField("interval")},
+		"agg":        &gql.Field{Type: gql.String, Resolve: srcField("agg")},
+		"points":     &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsBatchPoint))), Resolve: srcField("points")},
+		"truncated":  &gql.Field{Type: gql.Boolean, Resolve: srcField("truncated")},
+		"errorCode":  &gql.Field{Type: gql.String, Resolve: srcField("errorCode")},
+		"error":      &gql.Field{Type: gql.String, Resolve: srcField("error")},
+	}})
+	tsBatchResult := gql.NewObject(gql.ObjectConfig{Name: "TimeSeriesBatchPointsResult", Fields: gql.Fields{
+		"ontologyVersion": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("ontologyVersion")},
+		"results":         &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsBatchItem))), Resolve: srcField("results")},
+	}})
+	if _, dup := query["batchTimeSeriesPoints"]; !dup {
+		query["batchTimeSeriesPoints"] = &gql.Field{
+			Type:        gql.NewNonNull(tsBatchResult),
+			Description: "Vectorized batch retrieval of up to 100 authorized object timeseries properties.",
+			Args: gql.FieldConfigArgument{
+				"items":    &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(tsBatchItemInput)))},
+				"from":     &gql.ArgumentConfig{Type: gql.String},
+				"to":       &gql.ArgumentConfig{Type: gql.String},
+				"interval": &gql.ArgumentConfig{Type: gql.String},
+				"agg":      &gql.ArgumentConfig{Type: gql.String},
+				"limit":    &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"items": p.Args["items"]}
+				if v, ok := p.Args["from"].(string); ok && v != "" {
+					body["from"] = v
+				}
+				if v, ok := p.Args["to"].(string); ok && v != "" {
+					body["to"] = v
+				}
+				if v, ok := p.Args["interval"].(string); ok && v != "" {
+					body["interval"] = v
+				}
+				if v, ok := p.Args["agg"].(string); ok && v != "" {
+					body["agg"] = v
+				}
+				if lim, ok := p.Args["limit"].(int); ok && lim > 0 {
+					body["limit"] = lim
+				}
+				out, err := be.BatchTimeSeriesPoints(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	objectSuggestionObj := gql.NewObject(gql.ObjectConfig{Name: "ObjectSuggestion", Fields: gql.Fields{
+		"objectType":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("objectType")},
+		"pk":           &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("pk")},
+		"rid":          &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("rid")},
+		"title":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("title")},
+		"subtitle":     &gql.Field{Type: gql.String, Resolve: srcField("subtitle")},
+		"matchedField": &gql.Field{Type: gql.String, Resolve: srcField("matchedField")},
+		"score":        &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+		"markings":     &gql.Field{Type: gql.NewList(gql.NewNonNull(gql.String)), Resolve: srcField("markings")},
+	}})
+	suggestObjectsResult := gql.NewObject(gql.ObjectConfig{Name: "SuggestObjectsResult", Fields: gql.Fields{
+		"ontologyVersion": &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("ontologyVersion")},
+		"suggestions":     &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(objectSuggestionObj))), Resolve: srcField("suggestions")},
+	}})
+	if _, dup := query["suggestObjects"]; !dup {
+		query["suggestObjects"] = &gql.Field{
+			Type:        gql.NewNonNull(suggestObjectsResult),
+			Description: "Security-trimmed prefix and fuzzy autocomplete across authorized ObjectTypes or an InterfaceType.",
+			Args: gql.FieldConfigArgument{
+				"prefix":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+				"objectType":    &gql.ArgumentConfig{Type: gql.String},
+				"objectTypes":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"interfaceType": &gql.ArgumentConfig{Type: gql.String},
+				"where":         &gql.ArgumentConfig{Type: jsonScalar},
+				"fuzzy":         &gql.ArgumentConfig{Type: gql.Boolean},
+				"limit":         &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				typ, _ := p.Args["objectType"].(string)
+				body := map[string]any{"prefix": p.Args["prefix"]}
+				if v, ok := p.Args["objectTypes"].([]any); ok && len(v) > 0 {
+					body["objectTypes"] = v
+				}
+				if v, ok := p.Args["interfaceType"].(string); ok && v != "" {
+					body["interfaceType"] = v
+				}
+				if v, ok := p.Args["where"]; ok && v != nil {
+					body["where"] = v
+				}
+				if v, ok := p.Args["fuzzy"].(bool); ok {
+					body["fuzzy"] = v
+				}
+				if lim, ok := p.Args["limit"].(int); ok && lim > 0 {
+					body["limit"] = lim
+				}
+				out, err := be.SuggestObjects(p.Context, headersFrom(p.Context), typ, body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

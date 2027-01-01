@@ -103,6 +103,366 @@ ORDER BY n.position`,
 	return err
 }
 
+// ReconstructObjectAt reconstructs a single object (typ, pk) as of asOf in O(1) indexed SQL queries,
+// returning (nil, nil) when the object did not exist, was deleted at asOf, or was physically erased.
+func (s *Store) ReconstructObjectAt(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	typ, pk string,
+	asOf time.Time,
+) (*Object, error) {
+	if ont == nil {
+		return nil, ErrUnknownType
+	}
+	ot := ont.ObjectTypes[typ]
+	if ot == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownType, typ)
+	}
+	if !ot.HasMaterializedTable() {
+		return nil, fmt.Errorf("%w: object type %q does not support point-in-time history", ErrUnsupported, typ)
+	}
+	m, err := meta(ont, typ)
+	if err != nil {
+		return nil, err
+	}
+	asOfUTC := asOf.UTC()
+	orgID := tenant.OrgFrom(ctx)
+	apiNames := ot.AllAPINames()
+	var result *Object
+
+	err = s.withReadDB(ctx, func(db DB) error {
+		// 1. Exclude physically erased tombstones first.
+		var erased bool
+		if err := db.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM edits.erased_object
+  WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4
+)`, orgID, ont.APIName, apiNames, pk).Scan(&erased); err != nil {
+			return err
+		}
+		if erased {
+			return nil
+		}
+
+		// 2. Load current live/soft-deleted row (if any) for RID and marking floor.
+		var live *Object
+		liveRows, err := db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "_pk" = $2`, m.selectList(), m.ident), orgID, pk)
+		if err != nil {
+			return err
+		}
+		if liveRows.Next() {
+			o, serr := m.scan(liveRows.Scan)
+			liveRows.Close()
+			if serr != nil {
+				return serr
+			}
+			live = o
+		} else {
+			liveRows.Close()
+		}
+		rid := ""
+		if live != nil {
+			rid = live.RID
+		}
+
+		// 3. Latest snapshot recorded at or before asOf (O(1) via ix_obj_history_snapshot_asof_keyset).
+		bRows, err := db.Query(ctx, `
+SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
+FROM obj_history.object_snapshot
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4 AND recorded_at <= $5
+ORDER BY recorded_at DESC, id DESC
+LIMIT 1`, orgID, ont.APIName, apiNames, pk, asOfUTC)
+		if err != nil {
+			return err
+		}
+		if bRows.Next() {
+			sn, serr := scanObjectSnapshot(bRows)
+			bRows.Close()
+			if serr != nil {
+				return serr
+			}
+			if sn.Op == "DELETE" {
+				return nil
+			}
+			result = &Object{
+				Ref:      ObjectRef{Type: typ, PK: pk},
+				OrgID:    orgID,
+				RID:      rid,
+				Version:  sn.Version,
+				Props:    normalizeSnapshotProps(ot, sn.AfterProps, pk),
+				Markings: effectiveTemporalMarkings(ot, sn.AfterMarkings, live),
+			}
+			return nil
+		}
+		bRows.Close()
+
+		// 4. Earliest snapshot > asOf to reconstruct pre-edit state.
+		aRows, err := db.Query(ctx, `
+SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
+FROM obj_history.object_snapshot
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = $4 AND recorded_at > $5
+ORDER BY recorded_at ASC, id ASC
+LIMIT 1`, orgID, ont.APIName, apiNames, pk, asOfUTC)
+		if err != nil {
+			return err
+		}
+		if aRows.Next() {
+			snAfter, serr := scanObjectSnapshot(aRows)
+			aRows.Close()
+			if serr != nil {
+				return serr
+			}
+			if snAfter.Op == "CREATE" || snAfter.BeforeProps == nil {
+				return nil
+			}
+			result = &Object{
+				Ref:      ObjectRef{Type: typ, PK: pk},
+				OrgID:    orgID,
+				RID:      rid,
+				Version:  0,
+				Props:    normalizeSnapshotProps(ot, snAfter.BeforeProps, pk),
+				Markings: effectiveTemporalMarkings(ot, snAfter.BeforeMarkings, live),
+			}
+			return nil
+		}
+		aRows.Close()
+
+		// 5. Legacy baseline seeded before snapshot tracking.
+		if live != nil && !live.Deleted {
+			cp := *live
+			cp.Props = cloneMap(live.Props)
+			cp.Markings = effectiveTemporalMarkings(ot, live.Markings, nil)
+			result = &cp
+		}
+		return nil
+	})
+	return result, err
+}
+
+// ReconstructObjectsBatchAt reconstructs the next zero-OFFSET keyset batch of candidate objects
+// (pk > afterPK ORDER BY pk ASC LIMIT batchSize) as of asOf without any whole-table scan ceiling.
+// Returns (aliveObjectsInBatch, lastScannedRawPK, hasMoreRawCandidates, err).
+func (s *Store) ReconstructObjectsBatchAt(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	typ, afterPK string,
+	asOf time.Time,
+	batchSize int,
+) ([]*Object, string, bool, error) {
+	if ont == nil {
+		return nil, "", false, ErrUnknownType
+	}
+	ot := ont.ObjectTypes[typ]
+	if ot == nil {
+		return nil, "", false, fmt.Errorf("%w: %s", ErrUnknownType, typ)
+	}
+	if !ot.HasMaterializedTable() {
+		return nil, "", false, fmt.Errorf("%w: object type %q does not support point-in-time history", ErrUnsupported, typ)
+	}
+	m, err := meta(ont, typ)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	if batchSize > 5000 {
+		batchSize = 5000
+	}
+	asOfUTC := asOf.UTC()
+	orgID := tenant.OrgFrom(ctx)
+	apiNames := ot.AllAPINames()
+	var reconstructed []*Object
+	var lastRawPK string
+	var hasMore bool
+
+	err = s.withReadDB(ctx, func(db DB) error {
+		// 1. Keyset scan next batchSize+1 distinct candidate PKs strictly greater than afterPK.
+		var candSQL string
+		var candArgs []any
+		if afterPK == "" {
+			candSQL = fmt.Sprintf(`
+SELECT pk FROM (
+  SELECT "_pk" AS pk FROM %s WHERE "_org_id" = $1
+  UNION
+  SELECT pk FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[])
+) cand
+WHERE NOT EXISTS (
+  SELECT 1 FROM edits.erased_object e
+  WHERE e.org_id = $1 AND e.ontology = $2 AND e.object_type = ANY($3::text[]) AND e.pk = cand.pk
+)
+ORDER BY pk ASC
+LIMIT $4`, m.ident)
+			candArgs = []any{orgID, ont.APIName, apiNames, batchSize + 1}
+		} else {
+			candSQL = fmt.Sprintf(`
+SELECT pk FROM (
+  SELECT "_pk" AS pk FROM %s WHERE "_org_id" = $1 AND "_pk" > $4
+  UNION
+  SELECT pk FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk > $4
+) cand
+WHERE NOT EXISTS (
+  SELECT 1 FROM edits.erased_object e
+  WHERE e.org_id = $1 AND e.ontology = $2 AND e.object_type = ANY($3::text[]) AND e.pk = cand.pk
+)
+ORDER BY pk ASC
+LIMIT $5`, m.ident)
+			candArgs = []any{orgID, ont.APIName, apiNames, afterPK, batchSize + 1}
+		}
+
+		candRows, err := db.Query(ctx, candSQL, candArgs...)
+		if err != nil {
+			return err
+		}
+		var pks []string
+		for candRows.Next() {
+			var pk string
+			if err := candRows.Scan(&pk); err != nil {
+				candRows.Close()
+				return err
+			}
+			pks = append(pks, pk)
+		}
+		candRows.Close()
+		if err := candRows.Err(); err != nil {
+			return err
+		}
+		if len(pks) > batchSize {
+			hasMore = true
+			pks = pks[:batchSize]
+		}
+		if len(pks) == 0 {
+			return nil
+		}
+		lastRawPK = pks[len(pks)-1]
+
+		// 2. Load current rows for this batch.
+		liveByPK := make(map[string]*Object, len(pks))
+		liveRows, err := db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident), orgID, pks)
+		if err != nil {
+			return err
+		}
+		for liveRows.Next() {
+			o, err := m.scan(liveRows.Scan)
+			if err != nil {
+				liveRows.Close()
+				return err
+			}
+			liveByPK[o.Ref.PK] = o
+		}
+		liveRows.Close()
+		if err := liveRows.Err(); err != nil {
+			return err
+		}
+
+		// 3. Latest snapshot <= asOf for this batch.
+		beforeByPK := make(map[string]ObjectSnapshot, len(pks))
+		bRows, err := db.Query(ctx, `
+SELECT DISTINCT ON (pk)
+       id, ontology, object_type, pk, version, op, source, actor, action_rid,
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
+FROM obj_history.object_snapshot
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = ANY($4) AND recorded_at <= $5
+ORDER BY pk, recorded_at DESC, id DESC`, orgID, ont.APIName, apiNames, pks, asOfUTC)
+		if err != nil {
+			return err
+		}
+		for bRows.Next() {
+			sn, err := scanObjectSnapshot(bRows)
+			if err != nil {
+				bRows.Close()
+				return err
+			}
+			beforeByPK[sn.PK] = sn
+		}
+		bRows.Close()
+		if err := bRows.Err(); err != nil {
+			return err
+		}
+
+		// 4. Earliest snapshot > asOf for remaining PKs in this batch.
+		var remaining []string
+		for _, pk := range pks {
+			if _, ok := beforeByPK[pk]; !ok {
+				remaining = append(remaining, pk)
+			}
+		}
+		afterByPK := make(map[string]ObjectSnapshot, len(remaining))
+		if len(remaining) > 0 {
+			aRows, err := db.Query(ctx, `
+SELECT DISTINCT ON (pk)
+       id, ontology, object_type, pk, version, op, source, actor, action_rid,
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
+FROM obj_history.object_snapshot
+WHERE org_id = $1 AND ontology = $2 AND object_type = ANY($3::text[]) AND pk = ANY($4) AND recorded_at > $5
+ORDER BY pk, recorded_at ASC, id ASC`, orgID, ont.APIName, apiNames, remaining, asOfUTC)
+			if err != nil {
+				return err
+			}
+			for aRows.Next() {
+				sn, err := scanObjectSnapshot(aRows)
+				if err != nil {
+					aRows.Close()
+					return err
+				}
+				afterByPK[sn.PK] = sn
+			}
+			aRows.Close()
+			if err := aRows.Err(); err != nil {
+				return err
+			}
+		}
+
+		// 5. Assemble reconstructed alive objects in deterministic PK order.
+		reconstructed = make([]*Object, 0, len(pks))
+		for _, pk := range pks {
+			live := liveByPK[pk]
+			rid := ""
+			if live != nil {
+				rid = live.RID
+			}
+			if sn, ok := beforeByPK[pk]; ok {
+				if sn.Op == "DELETE" {
+					continue
+				}
+				reconstructed = append(reconstructed, &Object{
+					Ref:      ObjectRef{Type: typ, PK: pk},
+					OrgID:    orgID,
+					RID:      rid,
+					Version:  sn.Version,
+					Props:    normalizeSnapshotProps(ot, sn.AfterProps, pk),
+					Markings: effectiveTemporalMarkings(ot, sn.AfterMarkings, live),
+				})
+				continue
+			}
+			if snAfter, ok := afterByPK[pk]; ok {
+				if snAfter.Op == "CREATE" || snAfter.BeforeProps == nil {
+					continue
+				}
+				reconstructed = append(reconstructed, &Object{
+					Ref:      ObjectRef{Type: typ, PK: pk},
+					OrgID:    orgID,
+					RID:      rid,
+					Version:  0,
+					Props:    normalizeSnapshotProps(ot, snAfter.BeforeProps, pk),
+					Markings: effectiveTemporalMarkings(ot, snAfter.BeforeMarkings, live),
+				})
+				continue
+			}
+			if live != nil && !live.Deleted {
+				cp := *live
+				cp.Props = cloneMap(live.Props)
+				cp.Markings = effectiveTemporalMarkings(ot, live.Markings, nil)
+				reconstructed = append(reconstructed, &cp)
+			}
+		}
+		return nil
+	})
+	return reconstructed, lastRawPK, hasMore, err
+}
+
 // ReconstructObjectsAt reconstructs every alive object of typ as of asOf using batched SQL against
 // obj.<tableName>, obj_history.object_snapshot, and edits.erased_object.
 // Physically erased objects are strictly excluded; exceeding maxScan fails closed with ErrAsOfScanLimitExceeded.
