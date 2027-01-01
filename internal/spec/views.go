@@ -339,10 +339,43 @@ type WorkshopEmbeddedModuleConfig struct {
 	OutputBindings map[string]string `yaml:"outputBindings,omitempty" json:"outputBindings,omitempty"` // childVar -> parentVar
 }
 
+// WorkshopScenarioMetricSpec declares one KPI evaluation row in a multi-scenario decision matrix (VW020).
+type WorkshopScenarioMetricSpec struct {
+	ID              string   `yaml:"id" json:"id"`
+	Label           string   `yaml:"label" json:"label"`
+	I18n            I18nMap  `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Op              string   `yaml:"op" json:"op"` // count | sum | avg | min | max | countDistinct
+	Field           string   `yaml:"field,omitempty" json:"field,omitempty"`
+	Unit            string   `yaml:"unit,omitempty" json:"unit,omitempty"`
+	Direction       string   `yaml:"direction,omitempty" json:"direction,omitempty"` // maximize | minimize | neutral
+	Weight          float64  `yaml:"weight,omitempty" json:"weight,omitempty"`
+	ConstraintOp    string   `yaml:"constraintOp,omitempty" json:"constraintOp,omitempty"` // eq | ne | gt | gte | lt | lte
+	ConstraintValue *float64 `yaml:"constraintValue,omitempty" json:"constraintValue,omitempty"`
+}
+
+// WorkshopScenarioMatrixConfig configures a concurrent multi-scenario KPI decision matrix widget (VW020).
+type WorkshopScenarioMatrixConfig struct {
+	ObjectSetVariable string                       `yaml:"objectSetVariable,omitempty" json:"objectSetVariable,omitempty"`
+	MaxScenarios      int                          `yaml:"maxScenarios,omitempty" json:"maxScenarios,omitempty"` // 2..6 (default 4)
+	Metrics           []WorkshopScenarioMetricSpec `yaml:"metrics" json:"metrics"`
+	AllowSubmitBest   bool                         `yaml:"allowSubmitBest,omitempty" json:"allowSubmitBest,omitempty"`
+}
+
+// WorkshopCustomIframeConfig configures a sandboxed cross-origin iframe widget with a typed postMessage bridge (VW021).
+type WorkshopCustomIframeConfig struct {
+	IframeURL         string   `yaml:"iframeUrl" json:"iframeUrl"`
+	Height            int      `yaml:"height,omitempty" json:"height,omitempty"` // 120..2400 px
+	InputVariables    []string `yaml:"inputVariables,omitempty" json:"inputVariables,omitempty"`
+	WritableVariables []string `yaml:"writableVariables,omitempty" json:"writableVariables,omitempty"`
+	AllowedActions    []string `yaml:"allowedActions,omitempty" json:"allowedActions,omitempty"`
+	AllowQueryObjects bool     `yaml:"allowQueryObjects,omitempty" json:"allowQueryObjects,omitempty"`
+	AllowStageAction  bool     `yaml:"allowStageAction,omitempty" json:"allowStageAction,omitempty"`
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                     string                          `yaml:"id" json:"id"`
-	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | quiver_card | process_flow | embedded_module | custom
+	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | scenario_matrix | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | quiver_card | process_flow | embedded_module | custom
 	Title                  string                          `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n                   I18nMap                         `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan                int                             `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -387,6 +420,8 @@ type WorkshopWidget struct {
 	QuiverCard             *WorkshopQuiverCardConfig       `yaml:"quiverCard,omitempty" json:"quiverCard,omitempty"`
 	ProcessFlow            *WorkshopProcessFlowConfig      `yaml:"processFlow,omitempty" json:"processFlow,omitempty"`
 	EmbeddedModule         *WorkshopEmbeddedModuleConfig   `yaml:"embeddedModule,omitempty" json:"embeddedModule,omitempty"`
+	ScenarioMatrix         *WorkshopScenarioMatrixConfig   `yaml:"scenarioMatrix,omitempty" json:"scenarioMatrix,omitempty"`
+	CustomIframe           *WorkshopCustomIframeConfig     `yaml:"customIframe,omitempty" json:"customIframe,omitempty"`
 	Events                 *WorkshopWidgetEvents           `yaml:"events,omitempty" json:"events,omitempty"`
 	Buttons                []WorkshopButtonSpec            `yaml:"buttons,omitempty" json:"buttons,omitempty"`
 	ActionType             string                          `yaml:"actionType,omitempty" json:"actionType,omitempty"`

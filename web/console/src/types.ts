@@ -2984,10 +2984,41 @@ export interface WorkshopEmbeddedModuleConfig {
   outputBindings?: Record<string, string>;
 }
 
+export interface WorkshopScenarioMetricSpec {
+  id: string;
+  label: string;
+  i18n?: I18nMap;
+  op: "count" | "sum" | "avg" | "min" | "max" | "countDistinct" | string;
+  field?: string;
+  unit?: string;
+  direction?: "maximize" | "minimize" | "neutral" | string;
+  weight?: number;
+  constraintOp?: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | string;
+  constraintValue?: number;
+}
+
+export interface WorkshopScenarioMatrixConfig {
+  objectSetVariable?: string;
+  maxScenarios?: number;
+  metrics: WorkshopScenarioMetricSpec[];
+  allowSubmitBest?: boolean;
+}
+
+export interface WorkshopCustomIframeConfig {
+  iframeUrl: string;
+  height?: number;
+  inputVariables?: string[];
+  writableVariables?: string[];
+  allowedActions?: string[];
+  allowQueryObjects?: boolean;
+  allowStageAction?: boolean;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
     | "scenario_bar"
+    | "scenario_matrix"
     | "filter_bar"
     | "metric_card"
     | "chart"
@@ -3058,6 +3089,8 @@ export interface WorkshopWidgetSpec {
   quiverCard?: WorkshopQuiverCardConfig;
   processFlow?: WorkshopProcessFlowConfig;
   embeddedModule?: WorkshopEmbeddedModuleConfig;
+  scenarioMatrix?: WorkshopScenarioMatrixConfig;
+  customIframe?: WorkshopCustomIframeConfig;
   pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
@@ -3152,6 +3185,74 @@ export interface BranchSyncResult {
 export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
 export type EvalGateMode = "replay" | "live" | "off";
 export type FunctionTestGateMode = "OFF" | "WARN" | "BLOCK";
+export type PersistedAssetGateMode = "OFF" | "WARN" | "BLOCK";
+
+export interface PersistedAssetBreakage {
+  assetKind: "PIPELINE" | "LIVE_REPORT" | "QUIVER_BOARD" | "SAVED_OBJECT_SET" | "MEDIA_EXTRACTION_PIPELINE" | string;
+  assetId: string;
+  assetName: string;
+  reference: string;
+  reason: string;
+  objectType?: string;
+  property?: string;
+  actionType?: string;
+}
+
+export interface MigrationSampleRow {
+  pk: string;
+  before: unknown;
+  after: unknown;
+  error?: string;
+}
+
+export interface MigrationStepPreview {
+  key: string;
+  type: string;
+  objectType?: string;
+  property?: string;
+  from?: string;
+  to?: string;
+  expr?: string;
+  sampledRows: number;
+  changedRows: number;
+  errorRows: number;
+  truncated?: boolean;
+  skipped?: boolean;
+  skipReason?: string;
+  samples: MigrationSampleRow[];
+}
+
+export interface MigrationPreviewRequest {
+  branch?: string;
+  proposalId?: string;
+  sampleLimit?: number;
+  files?: SourceFile[];
+}
+
+export interface MigrationPreviewResult {
+  ontology: string;
+  branch?: string;
+  proposalId?: string;
+  baseVersion: number;
+  sampleLimit: number;
+  zeroSideEffects: boolean;
+  steps: MigrationStepPreview[];
+  diagnostics?: SpecDiagnostic[];
+}
+
+export type GitOpsProvider = "GITHUB" | "GITLAB" | "GITEA";
+
+export interface GitOpsConfig {
+  ontology?: string;
+  enabled: boolean;
+  provider: GitOpsProvider | string;
+  webhookSecretRef: string;
+  statusCallbackUrl?: string;
+  statusTokenSecretRef?: string;
+  autoCreateProposal: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
 
 export interface BranchProtection {
   orgId?: string;
@@ -3167,6 +3268,7 @@ export interface BranchProtection {
   usageLookbackDays?: number;
   evalGateMode?: EvalGateMode;
   functionTestGateMode?: FunctionTestGateMode;
+  persistedAssetGateMode?: PersistedAssetGateMode;
   contributorGroups: string[];
   reviewerGroups: string[];
   mergerGroups: string[];
@@ -7316,20 +7418,40 @@ export interface LiveReportParameter {
 
 export interface LiveReportSection {
   id: string;
-  kind: "markdown" | "kpi" | "aggregation" | "chart" | "table" | "graph_summary" | "process_summary" | string;
+  kind:
+    | "markdown"
+    | "kpi"
+    | "aggregation"
+    | "chart"
+    | "table"
+    | "graph_summary"
+    | "process_summary"
+    | "timeseries"
+    | "spatial_map"
+    | "quiver_card"
+    | "scenario_summary"
+    | string;
   title: string;
   markdown?: string;
   objectType?: string;
+  objectPk?: string;
+  objectRefParam?: string;
   objectSetParam?: string;
   where?: Record<string, unknown>;
   op?: string;
+  interval?: string;
   chartType?: "bar" | "line" | "pie" | string;
   field?: string;
+  geoProperty?: string;
   groupBy?: string;
   columns?: string[];
   unit?: string;
   limit?: number;
   graphViewId?: string;
+  quiverBoardId?: string;
+  quiverCardId?: string;
+  scenarioId?: string;
+  scenarioParam?: string;
   stateProperty?: string;
   slaThresholdSeconds?: number;
   windowDays?: number;
@@ -7371,6 +7493,52 @@ export interface EvaluatedProcessSummary {
   bottlenecks?: EvaluatedProcessEdge[];
 }
 
+export interface EvaluatedTimeSeriesStats {
+  count: number;
+  min: number;
+  max: number;
+  avg: number;
+  latest: number;
+}
+
+export interface EvaluatedSpatialFeature {
+  pk: string;
+  title?: string;
+  lat: number;
+  lon: number;
+  geoType?: string;
+}
+
+export interface EvaluatedQuiverCardSummary {
+  boardId: string;
+  boardName?: string;
+  cardId: string;
+  cardTitle?: string;
+  cardKind?: string;
+  objectType?: string;
+  metricValue?: number | null;
+  unit?: string;
+  buckets?: Array<{ key: string; value: number }>;
+}
+
+export interface EvaluatedScenarioChange {
+  objectType: string;
+  pk: string;
+  op: "CREATE" | "MODIFY" | "DELETE" | string;
+  changedFields?: string[];
+}
+
+export interface EvaluatedScenarioSummary {
+  scenarioId: string;
+  title?: string;
+  status?: string;
+  createdCount: number;
+  modifiedCount: number;
+  deletedCount: number;
+  typeCounts?: Record<string, number>;
+  sampleChanges?: EvaluatedScenarioChange[];
+}
+
 export interface EvaluatedReportSection {
   id: string;
   kind: string;
@@ -7388,6 +7556,11 @@ export interface EvaluatedReportSection {
   graphNodeCount?: number;
   graphEdgeCount?: number;
   processSummary?: EvaluatedProcessSummary;
+  timeseriesPoints?: Array<{ timestamp: string; value: number }>;
+  timeseriesStats?: EvaluatedTimeSeriesStats;
+  spatialFeatures?: EvaluatedSpatialFeature[];
+  quiverCard?: EvaluatedQuiverCardSummary;
+  scenarioSummary?: EvaluatedScenarioSummary;
   redactedColumns?: string[];
   markingsSeen?: string[];
   error?: string;
@@ -7522,7 +7695,7 @@ export interface SAMLMetadataImportResult {
 // ---------- Carbon Operational Portal Workspaces ----------
 
 export interface PortalDefaultItem {
-  kind: "home" | "app" | "report" | "agent";
+  kind: "home" | "app" | "report" | "board" | "agent";
   ontology?: string;
   resourceId?: string;
   pageId?: string;
@@ -7545,11 +7718,29 @@ export interface PortalPinnedReport {
   description?: string;
 }
 
+export interface PortalPinnedBoard {
+  ontology: string;
+  boardId: string;
+  label?: string;
+  description?: string;
+}
+
 export interface PortalPinnedAgent {
   ontology: string;
   agentName: string;
   label?: string;
   description?: string;
+}
+
+export interface PortalSearchHit {
+  kind: "app" | "report" | "board" | "agent";
+  workspaceSlug?: string;
+  ontology: string;
+  resourceId: string;
+  pageId?: string;
+  title: string;
+  description?: string;
+  icon?: string;
 }
 
 export interface PortalWorkspace {
@@ -7564,6 +7755,7 @@ export interface PortalWorkspace {
   defaultItem?: PortalDefaultItem | null;
   pinnedApps: PortalPinnedApp[];
   pinnedReports: PortalPinnedReport[];
+  pinnedBoards?: PortalPinnedBoard[];
   pinnedAgents: PortalPinnedAgent[];
   showInbox: boolean;
   allowConsoleSwitch: boolean;

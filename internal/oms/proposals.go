@@ -708,7 +708,14 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		detail.BlockingReasons = append(detail.BlockingReasons, fnTestBlockReason)
 	}
 
-	// 9. Reviewer quorum & unresolved REQUEST_CHANGES check
+	// 9. Persisted tenant asset compatibility gate (persisted_asset_compatibility: OFF | WARN | BLOCK)
+	assetCheck, assetBlockReason := s.evaluatePersistedAssetCompatibilityGate(ctx, ontology, prot, mainOnt, branchOnt)
+	detail.Checks = append(detail.Checks, assetCheck)
+	if assetBlockReason != "" {
+		detail.BlockingReasons = append(detail.BlockingReasons, assetBlockReason)
+	}
+
+	// 10. Reviewer quorum & unresolved REQUEST_CHANGES check
 	required := prot.MinApprovals
 	if hasBreaking && prot.MinApprovalsForBreaking > required {
 		required = prot.MinApprovalsForBreaking

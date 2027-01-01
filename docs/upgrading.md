@@ -4,12 +4,12 @@
 
 ## 升级到 1.4.0（从 1.3.0 升级）
 
-**1.4.0** 在 1.3.0 基础上补齐其余全量企业级本体能力并消除所有历史已知限制：PBAC 合规事由绑定、Break-Glass 紧急破窗、4 维 What-If 模拟与 `edgeWhere` 边属性过滤；Iceberg `MERGE`/`SCD_TYPE_2` 完整列保留与删除行闭环、事件驱动管道 DAG、`date -> timestamp` 漂移提案与软删列回收；跨组件推演沙箱提交 Saga、流式批量导入、服务端持久化 Workshop 动作购物车与 MDM 自动提议；MySQL GTID 严格单调 CDC、Connector mTLS、CloudEvents 1.0 订阅信封、死信隔离分诊与跨对象 `PROPERTY_COMPARISON` 守恒不变量；三语言函数运行时 `/search`/`/search-around`/`/aggregate` 读回调、托管函数第 9 门禁 `FT010`（`asPrincipal`、`mockLinks`、`mockLlmOutput`）与 Automate 全触发器（`threshold`/`timeseries`/`geofence` + `pageToken`）历史回测；无粘性多副本 PostgreSQL MCP 资源订阅、全端 `ask_clarification`（含 `onto-agent` 退出码 `22`）、MediaSet S3 前缀增量入图与抽取期 PII 确定性涂黑、Trace-to-Eval 一键脱敏沉淀与只读并行子智能体扇出；`.ontopkg` 跨包 Max-Satisfying SemVer 依赖求解与事务资产所有权锁、五语言 OSDK 2.0 & GraphQL 全量拉齐、全局 `Cmd+K` 15 类资产目录与 7 层血缘贯通、孤儿报告 PDF 自动 GC 与灾备恢复全组件核验。数据库迁移为 `000109`–`000122`。从 1.2.0 或更早版本直接跨版本升级的部署，请先按[升级到 1.3.0](#升级到-130从-120-升级)完成安全修复相关的升级前检查、服务账号授权和遗留授权清理。
+**1.4.0** 在 1.3.0 基础上补齐其余全量企业级本体能力并消除所有历史已知限制：PBAC 合规事由绑定、Break-Glass 紧急破窗、Marking 降密审批流与 FinOps 租户预算告警（迁移 `000123`）；多输出数据管道 DAG 拓扑、Iceberg `MERGE`/`SCD_TYPE_2` 完整列保留与删除行闭环（迁移 `000124`）；跨本体联邦 CoW 推演沙箱提交 Saga（迁移 `000125`）；在线零停机向量全量回填、原生 `geoshape` 空间运算与异步流式大数据集导出（迁移 `000126`）；长生命周期 Compute Modules 服务容器托管与 Kafka/Webhook 实时事件流接入（迁移 `000127`）；分块式 AIP Logic DAG 推理管线（规则 `FT011`）、智能体跨会话情节记忆、MediaSet 抽取质量评测与 MCP Skill Prompts（迁移 `000128`）；以及提案第 10 门禁持久化资产兼容性守卫（`persisted_asset_compatibility`）、PostgreSQL SAVEPOINT 零副作用迁移样本预览（`POST /migrations/preview` 与 `ontoctl proposal preview-migrations`）、入站双向签名 GitOps Webhook 与 10 门禁状态回写、Workshop 多情景并发决策矩阵（规则 `VW020`）与零 Token 沙箱 `customIframe` 桥接 SDK（规则 `VW021`）、LiveReport 四类多模态区块（`timeseries`/`spatial_map`/`quiver_card`/`scenario_summary`）与 Carbon 一线门户 `pinnedBoards` 及受控运营搜索（`GET /api/v1/portal/search`）。数据库迁移为 `000109`–`000128`。从 1.2.0 或更早版本直接跨版本升级的部署，请先按[升级到 1.3.0](#升级到-130从-120-升级)完成安全修复相关的升级前检查、服务账号授权和遗留授权清理。
 
 下面的变化不使用新功能也会遇到：
 
 - 从分支合并来的流水线，可能已经丢失[冷却时间和级联开关](#流水线的冷却时间和级联开关随分支合并)，请检查；
-- 智能体会话有[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)，提案的[检查项从 8 项变为 9 项](#函数可以声明契约测试规则-ft010)，自行开发的客户端请适配；
+- 智能体会话有[新状态 `WAITING_CLARIFICATION`](#智能体可以暂停并向用户提问迁移-000109000112)，提案的[检查项从 8 项变为 10 项](#函数可以声明契约测试规则-ft010)（新增 `function_contract_tests` 与 `persisted_asset_compatibility`），自行开发的客户端请适配；
 - 批量动作参数里的 [`{{$batch.…}}`](#一批里提交不同类型的动作) 会被当作引用，[MCP 通知](#mcp-客户端可以订阅资源变化)的发送方式有变化；
 - 选中推演沙箱时提交的提取草稿，[不再标为已提交](#从一份文档提取主对象和多行明细迁移-000109)；
 - 已到期的 Cipher 许可会被自动删除。它们此前已经不能使用，但仍留在列表里；
@@ -23,9 +23,9 @@
 2. 完成升级前检查：
    - 从分支合并来的流水线，请核对[冷却时间和级联开关](#流水线的冷却时间和级联开关随分支合并)；
    - 多组织共用一套部署的，请核对[共享对象表补列与类型冲突说明](#首次发布时补齐对象表缺少的列)。
-3. 执行数据库迁移 `000109`–`000122`（Helm 升级会自动按序执行）。十四项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign`、`iam.access_review_item`、`iam.access_purpose`、`iam.purpose_grant`、`iam.emergency_access_session`、`edits.workshop_action_cart`、`mcp.resource_subscription`、`media.s3_watch_cursor` 和 `oms.package_asset_lock`，给既有元数据表补列并重建检查约束。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的表与列，缺少时相关请求会失败。
+3. 执行数据库迁移 `000109`–`000128`（Helm 升级会自动按序执行）。二十项迁移不改动业务对象表 `obj.*`：新增严格租户 RLS 治理表 `agent.eval_matrix_run`、`query.live_report_dossier_job`、`pipeline.trigger_subscription`、`indexer.file_sync_manifest`、`iam.access_review_campaign`、`iam.access_review_item`、`iam.access_purpose`、`iam.purpose_grant`、`iam.emergency_access_session`、`edits.workshop_action_cart`、`mcp.resource_subscription`、`media.s3_watch_cursor`、`oms.package_asset_lock`、`iam.marking_declassify_request`、`iam.finops_budget`、`pipeline.output_target`、`edits.cross_ontology_scenario`、`indexer.vector_backfill_job`、`query.async_export_job`、`oms.compute_module`、`automate.event_stream`、`agent.episodic_memory` 和 `media.extraction_eval_run`，给既有元数据表补列并重建检查约束。**请先完成全部迁移，再更新服务**：新版服务会读取这些迁移新增的表与列，缺少时相关请求会失败。
 4. 滚动更新全部平台服务与控制台：请先升级 `iam-service` 与 `pipeline-runner`，再升级 `oms`（旧版 `pipeline-runner` 不认识 `MERGE` 和 `SCD_TYPE_2`，会把结果追加到数据集）；接着升级 `action-service`，再升级 `query-service`（提交明细草稿时它调用 `action-service` 的新接口）；之后升级 `agent-service`、`automate-service`、`fga-sync`、`indexer`、`mcp-server` 和 `graphql-gateway`，最后重启 `web-console`。
-5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`、`VW018`、`FT010`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
+5. 全部服务完成升级前，请勿发布使用[新能力](#140-核心新能力与变更说明)的本体版本（规则 `HC006`、`SK001`、`AG002`、`VW017`–`VW021`、`FT010`–`FT011`，以及自动化或 Workshop 里的 `generateDossier`、`stageAction`、`scenario_matrix`、`customIframe`）；建议先用新版 `ontoctl validate --schema` 完成编译期校验。
 
 ### 1.4.0 核心新能力与变更说明
 

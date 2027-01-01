@@ -1292,6 +1292,10 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				widgetOT = varOT[w.InputVariable]
 				widgetIface = varIface[w.InputVariable]
 			}
+			if widgetOT == "" && w.ScenarioMatrix != nil && w.ScenarioMatrix.ObjectSetVariable != "" {
+				widgetOT = varOT[w.ScenarioMatrix.ObjectSetVariable]
+				widgetIface = varIface[w.ScenarioMatrix.ObjectSetVariable]
+			}
 			wMeta := map[string]string{
 				"workshopApp": appName,
 				"widgetId":    widgetKey,
@@ -1349,6 +1353,11 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 						addWProp(w.Queue.AssigneeProperty)
 						addWProp(w.Queue.StatusProperty)
 					}
+					if w.ScenarioMatrix != nil {
+						for _, m := range w.ScenarioMatrix.Metrics {
+							addWProp(m.Field)
+						}
+					}
 				}
 				if w.Kind == "object_view" {
 					viewName := w.ObjectView
@@ -1369,6 +1378,14 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if w.ActionType != "" && ont.ActionTypes[w.ActionType] != nil {
 				addEdge("action:"+w.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
 				addEdge("action:"+w.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
+			}
+			if w.CustomIframe != nil {
+				for _, act := range w.CustomIframe.AllowedActions {
+					if act != "" && ont.ActionTypes[act] != nil {
+						addEdge("action:"+act, appID, "WORKSHOP_INVOKES_ACTION")
+						addEdge("action:"+act, widgetID, "WIDGET_INVOKES_ACTION")
+					}
+				}
 			}
 			for _, layer := range w.Layers {
 				layerOT := varOT[layer.InputVariable]

@@ -363,6 +363,93 @@ export function DeveloperConsoleView({ session, ontology }: DeveloperConsoleView
     }
   };
 
+  const handleDownloadWorkshopBridgeSdk = () => {
+    const sdkSource = `// Zero-dependency typed postMessage bridge SDK for sandboxed Workshop customIframe widgets.
+// Strict isolation: runs inside <iframe sandbox="allow-scripts" referrerPolicy="no-referrer" /> with zero JWT exposure.
+
+export interface WorkshopHostState {
+  ontology: string;
+  appName: string;
+  widgetId: string;
+  variables: Record<string, unknown>;
+}
+
+export type WorkshopPluginOp = "setVariable" | "runAction" | "stageAction" | "queryObjects";
+
+export interface WorkshopPluginRequest {
+  type: "ONTO_PLUGIN_REQUEST";
+  requestId: string;
+  op: WorkshopPluginOp;
+  payload: Record<string, unknown>;
+}
+
+export interface WorkshopHostResponse<T = unknown> {
+  type: "ONTO_HOST_RESPONSE";
+  requestId: string;
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+export function createWorkshopBridge() {
+  const listeners = new Set<(state: WorkshopHostState) => void>();
+  const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  const onMessage = (event: MessageEvent) => {
+    const msg = event.data as Record<string, unknown> | null;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "ONTO_HOST_STATE") {
+      const state = msg.payload as WorkshopHostState;
+      listeners.forEach((fn) => fn(state));
+    } else if (msg.type === "ONTO_HOST_RESPONSE" && typeof msg.requestId === "string") {
+      const entry = pending.get(msg.requestId);
+      if (!entry) return;
+      pending.delete(msg.requestId);
+      if (msg.ok) entry.resolve(msg.data);
+      else entry.reject(new Error(String(msg.error || "Bridge request rejected")));
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  function send<T = unknown>(op: WorkshopPluginOp, payload: Record<string, unknown>): Promise<T> {
+    const requestId = "req_" + Math.random().toString(36).slice(2) + "_" + Date.now().toString(36);
+    return new Promise<T>((resolve, reject) => {
+      pending.set(requestId, { resolve: resolve as (v: unknown) => void, reject });
+      const req: WorkshopPluginRequest = { type: "ONTO_PLUGIN_REQUEST", requestId, op, payload };
+      window.parent.postMessage(req, "*");
+    });
+  }
+
+  return {
+    onState(cb: (state: WorkshopHostState) => void): () => void {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    setVariable(name: string, value: unknown): Promise<{ updated: string }> {
+      return send("setVariable", { name, value });
+    },
+    runAction(actionType: string, parameters: Record<string, unknown>): Promise<unknown> {
+      return send("runAction", { actionType, parameters });
+    },
+    stageAction(actionType: string, parameters: Record<string, unknown>): Promise<unknown> {
+      return send("stageAction", { actionType, parameters });
+    },
+    queryObjects(objectType: string, options?: { pageSize?: number; where?: Record<string, unknown> }): Promise<unknown> {
+      return send("queryObjects", { objectType, ...(options ?? {}) });
+    },
+    dispose(): void {
+      window.removeEventListener("message", onMessage);
+      pending.clear();
+      listeners.clear();
+    },
+  };
+}
+`;
+    const blob = new Blob([sdkSource], { type: "text/typescript;charset=utf-8" });
+    triggerDownload(blob, "workshop-widget-bridge.ts");
+    toast(t("workspace.portal.bridgeSdkToast"), { tone: "success" });
+  };
+
   const handlePublishRelease = async () => {
     if (!selectedApp || !releaseVersion.trim()) return;
     setPublishingRelease(true);
@@ -443,6 +530,15 @@ function Board() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Download size={13} />}
+            onClick={handleDownloadWorkshopBridgeSdk}
+            data-testid="download-workshop-bridge-sdk-btn"
+          >
+            {t("workspace.portal.bridgeSdkDownload")}
+          </Button>
           <div className="flex items-center gap-1.5">
             <GitBranch size={13} style={{ color: "var(--accent)" }} />
             <Select

@@ -2,6 +2,7 @@ package spec
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -39,6 +40,7 @@ var forbiddenMarkdownPatterns = []string{
 
 var validWorkshopWidgetKinds = map[string]bool{
 	"scenario_bar":      true,
+	"scenario_matrix":   true,
 	"filter_bar":        true,
 	"metric_card":       true,
 	"chart":             true,
@@ -1253,6 +1255,218 @@ func (c *compiler) validateWorkshopWidget(
 			c.errf("VW018", fieldPos(f, n, field), wp+".embeddedModule.targetApp",
 				"embedded_module widget %q must declare embeddedModule.targetApp", w.ID)
 		}
+	}
+
+	// VW020: multi-scenario concurrent decision matrix validation.
+	if w.ScenarioMatrix != nil && w.Kind != "scenario_matrix" {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix",
+			"widget %q of kind %q does not support scenarioMatrix config (only scenario_matrix)", w.ID, w.Kind)
+	}
+	if w.Kind == "scenario_matrix" {
+		c.validateWorkshopScenarioMatrix(f, n, field, wp, w, vars)
+	}
+
+	// VW021: sandboxed custom iframe widget bridge validation.
+	if w.CustomIframe != nil && w.Kind != "custom" {
+		c.errf("VW021", fieldPos(f, n, field), wp+".customIframe",
+			"widget %q of kind %q does not support customIframe config (only custom)", w.ID, w.Kind)
+	}
+	if w.Kind == "custom" && w.CustomIframe != nil {
+		c.validateWorkshopCustomIframe(f, n, field, wp, app, w, vars)
+	}
+}
+
+var validScenarioMatrixDirections = map[string]bool{
+	"":         true,
+	"maximize": true,
+	"minimize": true,
+	"neutral":  true,
+}
+
+var validScenarioMatrixConstraintOps = map[string]bool{
+	"eq":  true,
+	"ne":  true,
+	"gt":  true,
+	"gte": true,
+	"lt":  true,
+	"lte": true,
+}
+
+func (c *compiler) validateWorkshopScenarioMatrix(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+) {
+	if w.ScenarioMatrix == nil {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix",
+			"scenario_matrix widget %q must declare a scenarioMatrix configuration block", w.ID)
+		return
+	}
+	sm := w.ScenarioMatrix
+	if sm.MaxScenarios != 0 && (sm.MaxScenarios < 2 || sm.MaxScenarios > 6) {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix.maxScenarios",
+			"scenario_matrix widget %q maxScenarios must be between 2 and 6; got %d", w.ID, sm.MaxScenarios)
+	}
+	varName := strings.TrimSpace(sm.ObjectSetVariable)
+	if varName == "" {
+		varName = strings.TrimSpace(w.InputVariable)
+	}
+	var targetProps map[string]*Property
+	var targetOwner string
+	if varName == "" {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix.objectSetVariable",
+			"scenario_matrix widget %q must bind an objectSet variable via scenarioMatrix.objectSetVariable or inputVariable", w.ID)
+	} else if v, ok := vars[varName]; !ok {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix.objectSetVariable",
+			"scenario_matrix widget %q references undeclared variable %q", w.ID, varName)
+	} else if v.Kind != "objectSet" {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix.objectSetVariable",
+			"scenario_matrix widget %q variable %q must have kind objectSet (got %q)", w.ID, varName, v.Kind)
+	} else if v.InterfaceType != "" {
+		if it := c.out.InterfaceTypes[v.InterfaceType]; it != nil {
+			targetProps = it.Properties
+			targetOwner = "@" + it.APIName
+		}
+	} else if v.ObjectType != "" {
+		if ot := c.out.ObjectTypes[v.ObjectType]; ot != nil {
+			targetProps = ot.Properties
+			targetOwner = ot.APIName
+		}
+	}
+	if len(sm.Metrics) == 0 {
+		c.errf("VW020", fieldPos(f, n, field), wp+".scenarioMatrix.metrics",
+			"scenario_matrix widget %q must declare at least one KPI metric", w.ID)
+		return
+	}
+	seenMetricIDs := map[string]bool{}
+	for mi, m := range sm.Metrics {
+		mp := fmt.Sprintf("%s.scenarioMatrix.metrics[%d]", wp, mi)
+		mid := strings.TrimSpace(m.ID)
+		if !reMemberName.MatchString(mid) {
+			c.errf("VW020", fieldPos(f, n, field), mp+".id",
+				"scenario_matrix widget %q metric id %q must match %s", w.ID, m.ID, reMemberName)
+		} else if seenMetricIDs[mid] {
+			c.errf("VW020", fieldPos(f, n, field), mp+".id",
+				"scenario_matrix widget %q declares duplicate metric id %q", w.ID, mid)
+		} else {
+			seenMetricIDs[mid] = true
+		}
+		if strings.TrimSpace(m.Label) == "" {
+			c.errf("VW020", fieldPos(f, n, field), mp+".label",
+				"scenario_matrix widget %q metric %q label is required", w.ID, mid)
+		}
+		if m.Op == "" || !validWorkshopMetricOps[m.Op] {
+			c.errf("VW020", fieldPos(f, n, field), mp+".op",
+				"scenario_matrix widget %q metric %q has invalid op %q", w.ID, mid, m.Op)
+		}
+		if m.Op != "count" && strings.TrimSpace(m.Field) == "" {
+			c.errf("VW020", fieldPos(f, n, field), mp+".field",
+				"scenario_matrix widget %q metric %q with op=%s requires field", w.ID, mid, m.Op)
+		}
+		if m.Field != "" && targetProps != nil && targetProps[m.Field] == nil {
+			c.errf("VW020", fieldPos(f, n, field), mp+".field",
+				"scenario_matrix widget %q metric %q field %q is not declared on %s", w.ID, mid, m.Field, targetOwner)
+		}
+		if m.Weight < 0 {
+			c.errf("VW020", fieldPos(f, n, field), mp+".weight",
+				"scenario_matrix widget %q metric %q weight must be >= 0; got %v", w.ID, mid, m.Weight)
+		}
+		if !validScenarioMatrixDirections[m.Direction] {
+			c.errf("VW020", fieldPos(f, n, field), mp+".direction",
+				"scenario_matrix widget %q metric %q has invalid direction %q (expected maximize, minimize, or neutral)", w.ID, mid, m.Direction)
+		}
+		if m.ConstraintOp != "" || m.ConstraintValue != nil {
+			if !validScenarioMatrixConstraintOps[m.ConstraintOp] {
+				c.errf("VW020", fieldPos(f, n, field), mp+".constraintOp",
+					"scenario_matrix widget %q metric %q has invalid constraintOp %q (expected eq, ne, gt, gte, lt, or lte)", w.ID, mid, m.ConstraintOp)
+			}
+			if m.ConstraintValue == nil {
+				c.errf("VW020", fieldPos(f, n, field), mp+".constraintValue",
+					"scenario_matrix widget %q metric %q with constraintOp=%s requires constraintValue", w.ID, mid, m.ConstraintOp)
+			}
+		}
+	}
+}
+
+func isValidWorkshopIframeURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	for _, blocked := range []string{"javascript:", "data:", "vbscript:", "file:", "blob:"} {
+		if strings.HasPrefix(lower, blocked) {
+			return false
+		}
+	}
+	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return true
+	}
+	if scheme == "http" {
+		host := strings.ToLower(u.Hostname())
+		return host == "localhost" || host == "127.0.0.1"
+	}
+	return false
+}
+
+func (c *compiler) validateWorkshopCustomIframe(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	app *WorkshopApp,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+) {
+	ci := w.CustomIframe
+	if !isValidWorkshopIframeURL(ci.IframeURL) {
+		c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.iframeUrl",
+			"custom widget %q customIframe.iframeUrl %q must be an https:// URL, http://localhost, http://127.0.0.1, or relative / path", w.ID, ci.IframeURL)
+	}
+	if ci.Height != 0 && (ci.Height < 120 || ci.Height > 2400) {
+		c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.height",
+			"custom widget %q customIframe.height must be between 120 and 2400; got %d", w.ID, ci.Height)
+	}
+	for _, vn := range ci.InputVariables {
+		if _, ok := vars[vn]; !ok {
+			c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.inputVariables",
+				"custom widget %q customIframe.inputVariables references undeclared variable %q", w.ID, vn)
+		}
+	}
+	for _, vn := range ci.WritableVariables {
+		v, ok := vars[vn]
+		if !ok {
+			c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.writableVariables",
+				"custom widget %q customIframe.writableVariables references undeclared variable %q", w.ID, vn)
+			continue
+		}
+		if v.Kind == "function" || v.Kind == "aggregation" {
+			c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.writableVariables",
+				"custom widget %q customIframe.writableVariables cannot write to read-only derived variable %q (kind=%s)", w.ID, vn, v.Kind)
+		}
+	}
+	for _, act := range ci.AllowedActions {
+		if c.out.ActionTypes[act] == nil {
+			if !c.checkImportedKineticRef(fieldPos(f, n, field), wp+".customIframe.allowedActions", "actionType", act) {
+				c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.allowedActions",
+					"custom widget %q customIframe.allowedActions references unknown actionType %q%s", w.ID, act, didYouMean(act, keys(c.out.ActionTypes)))
+			}
+		}
+	}
+	if ci.AllowStageAction && !app.EnableActionCart {
+		c.errf("VW021", fieldPos(f, n, field), wp+".customIframe.allowStageAction",
+			"custom widget %q enables customIframe.allowStageAction, but workshopApp %q does not set enableActionCart: true", w.ID, app.APIName)
 	}
 }
 

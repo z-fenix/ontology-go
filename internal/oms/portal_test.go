@@ -17,6 +17,8 @@ func TestPortalWorkspacesCRUDAndServerSideTrimming(t *testing.T) {
 	mem.SeedReport("default", "supply_chain", "rpt_public", "Public Daily Brief", "ORG", "alice", nil, nil)
 	mem.SeedReport("default", "supply_chain", "rpt_secret", "Executive Private Brief", "PRIVATE", "alice", nil, nil)
 	mem.SeedReport("default", "supply_chain", "rpt_ops", "Supply Ops Brief", "SHARED", "alice", nil, []string{"supply-ops"})
+	mem.SeedBoard("default", "supply_chain", "qvb_ops", "Supply KPI Board", "SHARED", "alice", nil, []string{"supply-ops"})
+	mem.SeedBoard("default", "supply_chain", "qvb_secret", "Executive Finance Board", "PRIVATE", "alice", nil, nil)
 
 	compiled := &spec.CompiledOntology{
 		APIName:     "supply_chain",
@@ -94,6 +96,10 @@ func TestPortalWorkspacesCRUDAndServerSideTrimming(t *testing.T) {
 			{"ontology": "supply_chain", "reportId": "rpt_ops"},
 			{"ontology": "supply_chain", "reportId": "rpt_secret"},
 		},
+		"pinnedBoards": []map[string]any{
+			{"ontology": "supply_chain", "boardId": "qvb_ops"},
+			{"ontology": "supply_chain", "boardId": "qvb_secret"},
+		},
 		"pinnedAgents": []map[string]any{
 			{"ontology": "supply_chain", "agentName": "supplyCopilot"},
 			{"ontology": "supply_chain", "agentName": "missingAgent"},
@@ -152,11 +158,42 @@ func TestPortalWorkspacesCRUDAndServerSideTrimming(t *testing.T) {
 	if len(ws.PinnedReports) != 2 {
 		t.Fatalf("expected 2 visible reports for bob (rpt_secret stripped), got %+v", ws.PinnedReports)
 	}
+	if len(ws.PinnedBoards) != 1 || ws.PinnedBoards[0].BoardID != "qvb_ops" {
+		t.Fatalf("expected 1 visible pinned board qvb_ops for bob (qvb_secret stripped), got %+v", ws.PinnedBoards)
+	}
 	if len(ws.PinnedAgents) != 1 || ws.PinnedAgents[0].AgentName != "supplyCopilot" {
 		t.Fatalf("expected 1 valid pinned agent for bob, got %+v", ws.PinnedAgents)
 	}
 	if ws.DefaultItem != nil {
 		t.Fatalf("expected stripped defaultItem to be cleared, got %+v", ws.DefaultItem)
+	}
+
+	// Bob calls GET /api/v1/portal/search: returns ONLY caller-visible operational assets (zero admin routes, zero secret board/report).
+	recSearch := doReq(http.MethodGet, "/api/v1/portal/search?q=Supply", "bob", "supply-ops", "", nil)
+	if recSearch.Code != http.StatusOK {
+		t.Fatalf("bob GET /portal/search = %d %s", recSearch.Code, recSearch.Body.String())
+	}
+	var searchResp struct {
+		Query string            `json:"query"`
+		Hits  []PortalSearchHit `json:"hits"`
+	}
+	if err := json.Unmarshal(recSearch.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("unmarshal /portal/search: %v", err)
+	}
+	foundBoard := false
+	for _, hit := range searchResp.Hits {
+		if hit.Kind != "app" && hit.Kind != "report" && hit.Kind != "board" && hit.Kind != "agent" {
+			t.Fatalf("portal search leaked non-operational kind: %+v", hit)
+		}
+		if hit.ResourceID == "qvb_secret" || hit.ResourceID == "rpt_secret" || hit.ResourceID == "restrictedBoard" {
+			t.Fatalf("portal search leaked unauthorized asset: %+v", hit)
+		}
+		if hit.Kind == "board" && hit.ResourceID == "qvb_ops" {
+			foundBoard = true
+		}
+	}
+	if !foundBoard {
+		t.Fatalf("expected qvb_ops board in /portal/search hits, got %+v", searchResp.Hits)
 	}
 
 	// Admin (alice with SECRET marking) calls GET /api/v1/portal/me:

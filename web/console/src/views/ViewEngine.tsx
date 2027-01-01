@@ -75,6 +75,7 @@ import { WorkshopTreeTableWidget } from "./WorkshopTreeTableWidget";
 import { WorkshopMarkdownCardWidget, WorkshopObjectDiffWidget } from "./WorkshopMarkdownAndDiffWidgets";
 import { WorkshopOperationalQueueWidget, WorkshopSpatialMapWidget } from "./WorkshopSpatialAndQueueWidgets";
 import { WorkshopQuiverCardWidget, WorkshopSavedViewsBar } from "./WorkshopSavedViewsAndQuiverWidget";
+import { SandboxedCustomIframeWidget, ScenarioMatrixWidget } from "./WorkshopMatrixAndIframeWidgets";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedActionForm } from "../components/GovernedActionForm";
 import { NL2QueryBar } from "../components/NL2QueryBar";
@@ -1832,10 +1833,10 @@ export function WorkshopAppRenderer({
     return () => window.removeEventListener("popstate", onPopState);
   }, [outerCart, syncUrl, urlSyncedVars, effectiveSession]);
 
-  // Load scenarios when any page in the app includes a scenario_bar widget.
+  // Load scenarios when any page in the app includes a scenario_bar or scenario_matrix widget.
   useEffect(() => {
-    const hasScenarioBar = allWidgets.some((w) => w.kind === "scenario_bar");
-    if (!hasScenarioBar) return;
+    const hasScenarioWidget = allWidgets.some((w) => w.kind === "scenario_bar" || w.kind === "scenario_matrix");
+    if (!hasScenarioWidget) return;
     listScenarios(session)
       .then((list) => setScenarios(list))
       .catch(() => setScenarios([]));
@@ -3522,7 +3523,44 @@ export function WorkshopAppRenderer({
           );
         }
 
+        if (w.kind === "scenario_matrix") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <ScenarioMatrixWidget
+                ontology={ontology}
+                appSpec={appSpec}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                scenarios={scenarios}
+                refreshTick={refreshTick}
+                onScenarioSubmitted={() => {
+                  listScenarios(session)
+                    .then((list) => setScenarios(list))
+                    .catch(() => {});
+                }}
+              />
+            </div>
+          );
+        }
+
         if (w.kind === "custom") {
+          if (w.customIframe?.iframeUrl) {
+            return (
+              <div key={w.id} className={spanCls}>
+                <SandboxedCustomIframeWidget
+                  ontology={ontology}
+                  appSpec={appSpec}
+                  session={effectiveSession}
+                  widget={w}
+                  title={title}
+                  variables={variables}
+                  setVariable={setVariable}
+                  refreshAll={refreshAll}
+                />
+              </div>
+            );
+          }
           const Comp = w.customComponent ? getCustomWidget(w.customComponent) : undefined;
           return (
             <div key={w.id} className={spanCls}>

@@ -396,6 +396,7 @@ func newProposalCmd(stdout, stderr io.Writer) *cobra.Command {
 		newProposalMergeCmd(stdout, stderr),
 		newProposalPromoteIcebergCmd(stdout, stderr),
 		newProposalCloseCmd(stdout, stderr),
+		newProposalPreviewMigrationsCmd(stdout, stderr),
 	)
 	return cmd
 }
@@ -830,5 +831,78 @@ func newProposalCloseCmd(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 	c.flags(cmd, true)
+	return cmd
+}
+
+func newProposalPreviewMigrationsCmd(stdout, stderr io.Writer) *cobra.Command {
+	c := &branchClient{}
+	var branchName, proposalID string
+	var sampleLimit int
+	cmd := &cobra.Command{
+		Use:   "preview-migrations",
+		Short: "Preview declared ontology migrations against up to 50 caller-visible live rows inside a rolled-back savepoint",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := c.resolve(); err != nil {
+				return err
+			}
+			if strings.TrimSpace(branchName) == "" && strings.TrimSpace(proposalID) == "" {
+				return fmt.Errorf("--branch or --proposal-id is required")
+			}
+			body := map[string]any{"sampleLimit": sampleLimit}
+			if strings.TrimSpace(branchName) != "" {
+				body["branch"] = strings.TrimSpace(branchName)
+			}
+			if strings.TrimSpace(proposalID) != "" {
+				body["proposalId"] = strings.TrimSpace(proposalID)
+			}
+			status, raw, err := c.do(cmd.Context(), http.MethodPost, c.ontologyURL("migrations", "preview"), body)
+			if err != nil {
+				return err
+			}
+			if status != http.StatusOK {
+				return rejected(stderr, "proposal preview-migrations", status, raw, c.format)
+			}
+			if c.format == "json" {
+				var anyJSON any
+				if err := json.Unmarshal(raw, &anyJSON); err == nil {
+					return writeJSON(stdout, anyJSON)
+				}
+			}
+			var res struct {
+				Ontology    string `json:"ontology"`
+				Branch      string `json:"branch"`
+				BaseVersion int64  `json:"baseVersion"`
+				Steps       []struct {
+					Key         string `json:"key"`
+					Type        string `json:"type"`
+					ObjectType  string `json:"objectType"`
+					Property    string `json:"property"`
+					SampledRows int    `json:"sampledRows"`
+					ChangedRows int    `json:"changedRows"`
+					ErrorRows   int    `json:"errorRows"`
+					Skipped     bool   `json:"skipped"`
+					SkipReason  string `json:"skipReason"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal(raw, &res); err != nil {
+				return fmt.Errorf("decode preview result: %w", err)
+			}
+			tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "KEY\tTYPE\tOBJECT\tSAMPLED\tCHANGED\tERRORS\tNOTES")
+			for _, st := range res.Steps {
+				notes := st.SkipReason
+				if notes == "" && st.Property != "" {
+					notes = st.Property
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%s\n",
+					st.Key, st.Type, st.ObjectType, st.SampledRows, st.ChangedRows, st.ErrorRows, notes)
+			}
+			return tw.Flush()
+		},
+	}
+	c.flags(cmd, true)
+	cmd.Flags().StringVar(&branchName, "branch", "", "draft branch name to preview migrations from")
+	cmd.Flags().StringVar(&proposalID, "proposal-id", "", "change proposal ID to preview migrations from")
+	cmd.Flags().IntVar(&sampleLimit, "limit", 20, "max caller-visible sample rows per object type (1..50)")
 	return cmd
 }

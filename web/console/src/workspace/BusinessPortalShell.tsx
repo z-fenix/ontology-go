@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  BarChart3,
   Bell,
   BookOpen,
   ClipboardCheck,
@@ -11,8 +12,10 @@ import {
   LogOut,
   Moon,
   Plus,
+  Search,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,8 +24,10 @@ import {
   downloadLiveReportSnapshot,
   exportLiveReportPDF,
   getCompiledOntology,
+  getQuiverBoard,
   getWorkshopApp,
   renderLiveReport,
+  searchPortalAssets,
   type SessionConfig,
 } from "../api";
 import { deployment } from "../deployment";
@@ -36,6 +41,8 @@ import type {
   NotificationInboxItem,
   OntologySummary,
   PortalMeResponse,
+  PortalSearchHit,
+  QuiverBoard,
   WorkshopAppSpec,
 } from "../types";
 import { resolvePortalLink, type ConsolePage } from "../utils/portalLink";
@@ -56,7 +63,7 @@ const WorkshopAppRenderer = lazy(() =>
   import("../views/ViewEngine").then((m) => ({ default: m.WorkshopAppRenderer })),
 );
 
-export type PortalStageKey = "home" | "approvals" | "notifications" | "reports" | "app" | "report-detail";
+export type PortalStageKey = "home" | "approvals" | "notifications" | "reports" | "app" | "report-detail" | "board-detail";
 
 export interface BusinessPortalShellProps {
   session: SessionConfig;
@@ -135,8 +142,18 @@ export function BusinessPortalShell({
     reportId: string;
     evaluated: EvaluatedLiveReport;
   } | null>(null);
+  const [embeddedBoard, setEmbeddedBoard] = useState<{
+    ontology: string;
+    board: QuiverBoard;
+  } | null>(null);
   const [stageLoading, setStageLoading] = useState(false);
   const [stageError, setStageError] = useState("");
+
+  // Portal-scoped Cmd+K search dialog (strictly operational assets; zero admin console routes)
+  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [cmdkQuery, setCmdkQuery] = useState("");
+  const [cmdkHits, setCmdkHits] = useState<PortalSearchHit[]>([]);
+  const [cmdkLoading, setCmdkLoading] = useState(false);
 
   // Workspace orchestration drawer (admin/owner)
   const [wsDrawerOpen, setWsDrawerOpen] = useState(false);
@@ -246,6 +263,69 @@ export function BusinessPortalShell({
     },
     [session],
   );
+
+  const openEmbeddedBoard = useCallback(
+    async (ontologyName: string, boardId: string) => {
+      setStageLoading(true);
+      setStageError("");
+      try {
+        const cfg: SessionConfig = { ...session, ontology: ontologyName, branch: "main", scenarioId: "" };
+        const board = await getQuiverBoard(cfg, boardId);
+        setEmbeddedBoard({ ontology: ontologyName, board });
+        setStage("board-detail");
+      } catch (e) {
+        setStageError((e as Error).message || "Failed to load board");
+      } finally {
+        setStageLoading(false);
+      }
+    },
+    [session],
+  );
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdkOpen((open) => !open);
+      } else if (e.key === "Escape") {
+        setCmdkOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, []);
+
+  useEffect(() => {
+    if (!cmdkOpen) return;
+    let cancelled = false;
+    setCmdkLoading(true);
+    void searchPortalAssets(session, cmdkQuery)
+      .then((res) => {
+        if (!cancelled) setCmdkHits(res.hits);
+      })
+      .catch(() => {
+        if (!cancelled) setCmdkHits([]);
+      })
+      .finally(() => {
+        if (!cancelled) setCmdkLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cmdkOpen, cmdkQuery, session]);
+
+  const handleSelectSearchHit = (hit: PortalSearchHit) => {
+    setCmdkOpen(false);
+    if (hit.kind === "app") {
+      void openEmbeddedApp(hit.ontology, hit.resourceId, hit.pageId);
+    } else if (hit.kind === "report") {
+      void openEmbeddedReport(hit.ontology, hit.resourceId);
+    } else if (hit.kind === "board") {
+      void openEmbeddedBoard(hit.ontology, hit.resourceId);
+    } else if (hit.kind === "agent") {
+      setCopilotOpen(true);
+    }
+  };
 
   const downloadSnapshot = useCallback(
     async (ontologyName: string, snapshotId: string) => {
@@ -465,6 +545,20 @@ export function BusinessPortalShell({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCmdkOpen(true)}
+            data-testid="portal-cmdk-trigger"
+            className="h-8 px-2.5 rounded-[4px] border inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer"
+            style={{
+              background: "var(--er-subtle)",
+              borderColor: "var(--er-control)",
+              color: "var(--er-text-2)",
+            }}
+          >
+            <Search size={13} aria-hidden="true" />
+            <span>{t("workspace.portal.searchShortcut")}</span>
+          </button>
           {onChangePurpose && (availablePurposes.length > 0 || Boolean(session.purpose)) && (
             <>
               <label className="sr-only" htmlFor="portal-purpose-selector">
@@ -709,6 +803,54 @@ export function BusinessPortalShell({
           </div>
         )}
 
+        {stage === "board-detail" && embeddedBoard && (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portal-embedded-board">
+            <div
+              className="h-11 px-5 border-b flex items-center justify-between gap-2 shrink-0"
+              style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+            >
+              <div className="flex items-center gap-2">
+                <ModernButton
+                  size="sm"
+                  variant="ghost"
+                  icon={<ArrowLeft size={13} />}
+                  onPress={() => setStage("home")}
+                >
+                  {t("workspace.portal.backToHome")}
+                </ModernButton>
+                <BarChart3 size={14} style={{ color: "var(--er-accent)" }} aria-hidden="true" />
+                <span className="text-[13px] font-semibold">{embeddedBoard.board.name}</span>
+              </div>
+              <span className="text-[12px] er-mono" style={{ color: "var(--er-text-3)" }}>
+                {embeddedBoard.ontology} · {embeddedBoard.board.cards.length} cards
+              </span>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-6">
+              <div className="max-w-[1080px] mx-auto grid grid-cols-1 md:grid-cols-2 gap-4">
+                {embeddedBoard.board.cards.map((card, idx) => (
+                  <div
+                    key={String(card.id ?? idx)}
+                    className="p-4 rounded-[6px] border flex flex-col gap-2"
+                    style={{ borderColor: "var(--er-line)", background: "var(--er-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="text-[14px]">{String(card.title || card.id || `Card ${idx + 1}`)}</strong>
+                      <span className="text-[11px] er-mono px-1.5 py-0.5 rounded" style={{ background: "var(--er-canvas)", color: "var(--er-text-2)" }}>
+                        {String(card.kind || card.cardKind || "card")}
+                      </span>
+                    </div>
+                    <div className="text-[12px]" style={{ color: "var(--er-text-2)" }}>
+                      {String(card.objectType || "—")}
+                      {card.groupBy ? ` · groupBy: ${String(card.groupBy)}` : ""}
+                      {card.metricOp ? ` · ${String(card.metricOp)}` : ""}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {stage === "report-detail" && embeddedReport && (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="portal-embedded-report">
             <div
@@ -759,11 +901,19 @@ export function BusinessPortalShell({
                     <div className="text-[13px] whitespace-pre-wrap" style={{ color: "var(--er-text-2)" }}>
                       {sec.error ||
                         sec.markdown ||
-                        (sec.metricValue !== undefined && sec.metricValue !== null
-                          ? `${sec.metricValue}${sec.unit ? ` ${sec.unit}` : ""}`
-                          : sec.rowCount !== undefined
-                            ? `${sec.rowCount} rows`
-                            : "—")}
+                        (sec.timeseriesStats
+                          ? `Points: ${sec.timeseriesStats.count} · Min ${sec.timeseriesStats.min.toFixed(2)} · Avg ${sec.timeseriesStats.avg.toFixed(2)} · Max ${sec.timeseriesStats.max.toFixed(2)}`
+                          : sec.spatialFeatures
+                            ? `${sec.spatialFeatures.length} geospatial features`
+                            : sec.quiverCard
+                              ? `${sec.quiverCard.boardName || sec.quiverCard.boardId}: ${sec.quiverCard.metricValue ?? `${sec.quiverCard.buckets?.length ?? 0} buckets`}`
+                              : sec.scenarioSummary
+                                ? `${sec.scenarioSummary.title || sec.scenarioSummary.scenarioId}: +${sec.scenarioSummary.createdCount} / ~${sec.scenarioSummary.modifiedCount} / -${sec.scenarioSummary.deletedCount}`
+                                : sec.metricValue !== undefined && sec.metricValue !== null
+                                  ? `${sec.metricValue}${sec.unit ? ` ${sec.unit}` : ""}`
+                                  : sec.rowCount !== undefined
+                                    ? `${sec.rowCount} rows`
+                                    : "—")}
                     </div>
                   </section>
                 ))}
@@ -842,6 +992,46 @@ export function BusinessPortalShell({
                 </section>
               )}
 
+              {stage === "home" && (activeWorkspace?.pinnedBoards?.length ?? 0) > 0 && (
+                <section className="flex flex-col gap-3" data-testid="portal-pinned-boards">
+                  <h2 className="text-[16px] font-semibold m-0">{t("workspace.portal.boardsSection")}</h2>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {(activeWorkspace?.pinnedBoards ?? []).map((pb) => (
+                      <div
+                        key={`${pb.ontology}:${pb.boardId}`}
+                        className="p-4 rounded-[6px] border flex flex-col justify-between gap-2"
+                        style={{ background: "var(--er-subtle)", borderColor: "var(--er-line)" }}
+                      >
+                        <div>
+                          <div className="text-[14px] font-semibold flex items-center gap-1.5">
+                            <BarChart3 size={14} style={{ color: "var(--er-accent)" }} aria-hidden="true" />
+                            <span>{pb.label || pb.boardId}</span>
+                          </div>
+                          {pb.description && (
+                            <div className="text-[12px] mt-1" style={{ color: "var(--er-text-2)" }}>
+                              {pb.description}
+                            </div>
+                          )}
+                          <div className="text-[12px] er-mono mt-0.5" style={{ color: "var(--er-text-3)" }}>
+                            {pb.ontology}
+                          </div>
+                        </div>
+                        <div className="flex justify-end">
+                          <ModernButton
+                            size="sm"
+                            variant="secondary"
+                            loading={stageLoading}
+                            onPress={() => void openEmbeddedBoard(pb.ontology, pb.boardId)}
+                          >
+                            {t("workspace.portal.openBoard")}
+                          </ModernButton>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               <section className="flex flex-col gap-3">
                 <h2 className="text-[16px] font-semibold m-0">{t("workspace.portal.reportsSection")}</h2>
                 {(activeWorkspace?.pinnedReports?.length ?? 0) === 0 ? (
@@ -881,6 +1071,91 @@ export function BusinessPortalShell({
           </div>
         )}
       </main>
+
+      {cmdkOpen && (
+        <div
+          className="fixed inset-0 z-[90] flex items-start justify-center pt-20 px-4"
+          style={{ background: "rgba(2, 6, 23, 0.72)" }}
+          onClick={() => setCmdkOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="portal-cmdk-dialog"
+            className="w-full max-w-[560px] rounded-[8px] border overflow-hidden flex flex-col"
+            style={{
+              background: "var(--er-canvas)",
+              borderColor: "var(--er-line)",
+              boxShadow: "var(--er-shadow-overlay)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 px-3 py-2.5 border-b" style={{ borderColor: "var(--er-line)" }}>
+              <Search size={15} style={{ color: "var(--er-text-2)" }} aria-hidden="true" />
+              <input
+                type="text"
+                autoFocus
+                value={cmdkQuery}
+                onChange={(e) => setCmdkQuery(e.target.value)}
+                placeholder={t("workspace.portal.searchPlaceholder")}
+                data-testid="portal-cmdk-input"
+                className="flex-1 bg-transparent border-0 outline-none text-[13.5px]"
+                style={{ color: "var(--er-text)" }}
+              />
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setCmdkOpen(false)}
+                className="p-1 rounded border-0 bg-transparent cursor-pointer"
+                style={{ color: "var(--er-text-2)" }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="max-h-[340px] overflow-y-auto p-2 flex flex-col gap-1">
+              {cmdkLoading ? (
+                <div className="py-6 text-center">
+                  <Spinner />
+                </div>
+              ) : cmdkHits.length === 0 ? (
+                <div className="py-6 text-center text-[12.5px]" style={{ color: "var(--er-text-2)" }}>
+                  {t("workspace.portal.searchEmpty")}
+                </div>
+              ) : (
+                cmdkHits.map((hit) => (
+                  <button
+                    key={`${hit.kind}:${hit.ontology}:${hit.resourceId}:${hit.pageId ?? ""}`}
+                    type="button"
+                    data-testid={`portal-cmdk-hit-${hit.kind}-${hit.resourceId}`}
+                    onClick={() => handleSelectSearchHit(hit)}
+                    className="w-full text-left px-3 py-2 rounded-[5px] border-0 bg-transparent hover:bg-[var(--er-subtle)] flex items-center justify-between gap-3 cursor-pointer"
+                    style={{ color: "var(--er-text)" }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium truncate">{hit.title}</div>
+                      <div className="text-[11.5px] er-mono truncate" style={{ color: "var(--er-text-3)" }}>
+                        {hit.ontology} · {hit.resourceId}
+                      </div>
+                    </div>
+                    <span
+                      className="text-[11px] px-1.5 py-0.5 rounded shrink-0"
+                      style={{ background: "var(--er-accent-bg)", color: "var(--er-accent)" }}
+                    >
+                      {hit.kind === "app"
+                        ? t("workspace.portal.searchKindApp")
+                        : hit.kind === "report"
+                          ? t("workspace.portal.searchKindReport")
+                          : hit.kind === "board"
+                            ? t("workspace.portal.searchKindBoard")
+                            : t("workspace.portal.searchKindAgent")}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <OverlayDrawer
         open={copilotOpen}

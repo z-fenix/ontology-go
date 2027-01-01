@@ -84,6 +84,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/notifications/channels": true, "/api/v1/notifications/deliveries": true,
 		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/writeback/drift-reports": true, ont + "/event-subscriptions/dlq": true, ont + "/automations/dlq": true,
 		ont + "/ingest/receipts": true,
+		ont + "/gitops/config":   true,
 	}
 	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned
 		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/packages/plan": true,
@@ -97,8 +98,9 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/notifications/inbox/{id}/read": true,
 		"/api/v1/notifications/preferences":     true,
 	}
-	hmacAuthenticated := map[string]bool{ // authenticated by per-connector HMAC-SHA256 + timestamp replay window (tested in ingest_push_test.go)
+	hmacAuthenticated := map[string]bool{ // authenticated by per-connector/per-ontology HMAC-SHA256 signature (tested in ingest_push_test.go & gate10_migration_gitops_test.go)
 		"/api/v1/ingest/{ont}/{objectType}": true,
+		ont + "/gitops/webhook":             true,
 	}
 	runnerTokenOnly := map[string]bool{ // refuses every user, owners included (tested in pipeline_egress_test.go)
 		"/internal/pipelines/egress/check": true,

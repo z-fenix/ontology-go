@@ -1,7 +1,14 @@
-import { RefreshCw, Save, ShieldCheck } from "lucide-react";
+import { GitBranch, RefreshCw, Save, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getBranchProtection, isForbidden, updateBranchProtection, type SessionConfig } from "../api";
+import {
+  getBranchProtection,
+  getOntologyGitOpsConfig,
+  isForbidden,
+  putOntologyGitOpsConfig,
+  updateBranchProtection,
+  type SessionConfig,
+} from "../api";
 import {
   Badge,
   Button,
@@ -16,7 +23,15 @@ import {
   useToast,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
-import type { BranchProtection, BranchProtectionMode, EvalGateMode, FunctionTestGateMode } from "../types";
+import type {
+  BranchProtection,
+  BranchProtectionMode,
+  EvalGateMode,
+  FunctionTestGateMode,
+  GitOpsConfig,
+  GitOpsProvider,
+  PersistedAssetGateMode,
+} from "../types";
 
 export interface BranchProtectionPanelProps {
   session: SessionConfig;
@@ -50,10 +65,21 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
   const [usageLookbackDays, setUsageLookbackDays] = useState(14);
   const [evalGateMode, setEvalGateMode] = useState<EvalGateMode>("replay");
   const [functionTestGateMode, setFunctionTestGateMode] = useState<FunctionTestGateMode>("WARN");
+  const [persistedAssetGateMode, setPersistedAssetGateMode] = useState<PersistedAssetGateMode>("WARN");
   const [contributorGroups, setContributorGroups] = useState("");
   const [reviewerGroups, setReviewerGroups] = useState("");
   const [mergerGroups, setMergerGroups] = useState("");
   const [bypassGroups, setBypassGroups] = useState("");
+
+  // Inbound bi-directional GitOps webhook configuration state
+  const [gitops, setGitops] = useState<GitOpsConfig | null>(null);
+  const [gitopsSaving, setGitopsSaving] = useState(false);
+  const [gitopsEnabled, setGitopsEnabled] = useState(false);
+  const [gitopsProvider, setGitopsProvider] = useState<GitOpsProvider>("GITHUB");
+  const [gitopsSecretRef, setGitopsSecretRef] = useState("");
+  const [gitopsCallbackUrl, setGitopsCallbackUrl] = useState("");
+  const [gitopsTokenRef, setGitopsTokenRef] = useState("");
+  const [gitopsAutoProposal, setGitopsAutoProposal] = useState(true);
 
   const hydrate = useCallback((p: BranchProtection) => {
     setPolicy(p);
@@ -74,24 +100,46 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         ? p.functionTestGateMode
         : "WARN",
     );
+    setPersistedAssetGateMode(
+      p.persistedAssetGateMode === "OFF" || p.persistedAssetGateMode === "BLOCK" || p.persistedAssetGateMode === "WARN"
+        ? p.persistedAssetGateMode
+        : p.mode === "PROTECTED"
+          ? "BLOCK"
+          : "WARN",
+    );
     setContributorGroups((p.contributorGroups ?? []).join(", "));
     setReviewerGroups((p.reviewerGroups ?? []).join(", "));
     setMergerGroups((p.mergerGroups ?? []).join(", "));
     setBypassGroups((p.bypassGroups ?? []).join(", "));
   }, []);
 
+  const hydrateGitops = useCallback((cfg: GitOpsConfig) => {
+    setGitops(cfg);
+    setGitopsEnabled(Boolean(cfg.enabled));
+    const prov = String(cfg.provider || "GITHUB").toUpperCase();
+    setGitopsProvider(prov === "GITLAB" || prov === "GITEA" ? prov : "GITHUB");
+    setGitopsSecretRef(cfg.webhookSecretRef ?? "");
+    setGitopsCallbackUrl(cfg.statusCallbackUrl ?? "");
+    setGitopsTokenRef(cfg.statusTokenSecretRef ?? "");
+    setGitopsAutoProposal(cfg.autoCreateProposal !== false);
+  }, []);
+
   const loadPolicy = useCallback(async () => {
     setLoading(true);
     setReadOnly(false);
     try {
-      const p = await getBranchProtection(session);
+      const [p, g] = await Promise.all([
+        getBranchProtection(session),
+        getOntologyGitOpsConfig(session).catch(() => null),
+      ]);
       hydrate(p);
+      if (g) hydrateGitops(g);
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setLoading(false);
     }
-  }, [session, hydrate, toast, t]);
+  }, [session, hydrate, hydrateGitops, toast, t]);
 
   useEffect(() => {
     void loadPolicy();
@@ -112,6 +160,7 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         usageLookbackDays: Math.min(365, Math.max(1, Number(usageLookbackDays) || 14)),
         evalGateMode,
         functionTestGateMode,
+        persistedAssetGateMode,
         contributorGroups: parseGroupCSV(contributorGroups),
         reviewerGroups: parseGroupCSV(reviewerGroups),
         mergerGroups: parseGroupCSV(mergerGroups),
@@ -127,6 +176,27 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveGitops = async () => {
+    setGitopsSaving(true);
+    try {
+      const saved = await putOntologyGitOpsConfig(session, {
+        enabled: gitopsEnabled,
+        provider: gitopsProvider,
+        webhookSecretRef: gitopsSecretRef.trim(),
+        statusCallbackUrl: gitopsCallbackUrl.trim(),
+        statusTokenSecretRef: gitopsTokenRef.trim(),
+        autoCreateProposal: gitopsAutoProposal,
+      });
+      hydrateGitops(saved);
+      toast(t("governance.gitopsSavedToast"), { tone: "success" });
+    } catch (e) {
+      if (isForbidden(e)) setReadOnly(true);
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setGitopsSaving(false);
     }
   };
 
@@ -294,6 +364,19 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
               />
             </div>
 
+            <div data-testid="protection-persisted-asset-gate-mode">
+              <FieldLabel>{t("governance.protectionPersistedAssetGateModeLabel")}</FieldLabel>
+              <SegmentedControl
+                value={persistedAssetGateMode}
+                onChange={(v) => setPersistedAssetGateMode(v as PersistedAssetGateMode)}
+                options={[
+                  { value: "OFF", label: t("governance.protectionPersistedAssetGateOff") },
+                  { value: "WARN", label: t("governance.protectionPersistedAssetGateWarn") },
+                  { value: "BLOCK", label: t("governance.protectionPersistedAssetGateBlock") },
+                ]}
+              />
+            </div>
+
             <div className="flex flex-col gap-2.5">
               <div className="text-[12px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                 {t("governance.protectionRoleGroupsTitle")}
@@ -361,6 +444,112 @@ export function BranchProtectionPanel({ session, onUpdated }: BranchProtectionPa
         )}
       </CardBody>
     </Card>
+
+    <div className="mt-4" data-testid="gitops-webhook-config-card">
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2">
+              <GitBranch size={15} style={{ color: "var(--accent)" }} />
+              {t("governance.gitopsTitle")}
+            </span>
+          }
+          action={
+            <Badge tone={gitopsEnabled ? "green" : "neutral"}>
+              {gitopsEnabled ? gitopsProvider : "OFF"}
+            </Badge>
+          }
+        />
+        <CardBody className="flex flex-col gap-3">
+          <p className="m-0 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+            {t("governance.gitopsSubtitle")}
+          </p>
+          <div className="rounded-md border px-3 py-2 text-[11.5px] font-mono-num" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+            {t("governance.gitopsWebhookEndpointLabel")}: POST /api/v1/ontologies/{session.ontology}/gitops/webhook
+          </div>
+          <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={gitopsEnabled}
+              onChange={(e) => setGitopsEnabled(e.target.checked)}
+              disabled={readOnly}
+              data-testid="gitops-enabled-checkbox"
+            />
+            <span>{t("governance.gitopsEnabled")}</span>
+          </label>
+          <div>
+            <FieldLabel>{t("governance.gitopsProvider")}</FieldLabel>
+            <SegmentedControl
+              value={gitopsProvider}
+              onChange={(v) => setGitopsProvider(v as GitOpsProvider)}
+              options={[
+                { value: "GITHUB", label: "GitHub" },
+                { value: "GITLAB", label: "GitLab" },
+                { value: "GITEA", label: "Gitea" },
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <FieldLabel>{t("governance.gitopsSecretRef")}</FieldLabel>
+              <Input
+                value={gitopsSecretRef}
+                onChange={(e) => setGitopsSecretRef(e.target.value)}
+                placeholder="vault://gitops/webhook-secret"
+                className="w-full font-mono-num text-[12px]"
+                disabled={readOnly}
+                data-testid="gitops-secret-ref-input"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("governance.gitopsCallbackUrl")}</FieldLabel>
+              <Input
+                value={gitopsCallbackUrl}
+                onChange={(e) => setGitopsCallbackUrl(e.target.value)}
+                placeholder="https://api.github.com/repos/org/repo/statuses/{sha}"
+                className="w-full font-mono-num text-[12px]"
+                disabled={readOnly}
+                data-testid="gitops-callback-url-input"
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel>{t("governance.gitopsTokenRef")}</FieldLabel>
+            <Input
+              value={gitopsTokenRef}
+              onChange={(e) => setGitopsTokenRef(e.target.value)}
+              placeholder="vault://gitops/status-token"
+              className="w-full font-mono-num text-[12px]"
+              disabled={readOnly}
+            />
+          </div>
+          <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={gitopsAutoProposal}
+              onChange={(e) => setGitopsAutoProposal(e.target.checked)}
+              disabled={readOnly}
+            />
+            <span>{t("governance.gitopsAutoProposal")}</span>
+          </label>
+          <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {gitops?.updatedBy ? t("governance.protectionUpdatedMeta", { actor: gitops.updatedBy }) : ""}
+            </span>
+            <Button
+              variant="primary"
+              icon={<Save size={13} />}
+              loading={gitopsSaving}
+              disabled={readOnly}
+              onClick={() => void handleSaveGitops()}
+              data-testid="gitops-save-btn"
+            >
+              {t("governance.gitopsSaveBtn")}
+            </Button>
+          </div>
+        </CardBody>
+      </Card>
+    </div>
     </div>
   );
 }

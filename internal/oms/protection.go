@@ -27,6 +27,12 @@ const (
 	FunctionTestGateOff   = "OFF"
 	FunctionTestGateWarn  = "WARN"
 	FunctionTestGateBlock = "BLOCK"
+
+	PersistedAssetGateOff   = "OFF"
+	PersistedAssetGateWarn  = "WARN"
+	PersistedAssetGateBlock = "BLOCK"
+
+	studioActionPersistedAssetGate = "PROTECTION_PERSISTED_ASSET_GATE"
 )
 
 // BranchProtection defines per-ontology main branch protection and role-separation rules.
@@ -42,14 +48,22 @@ type BranchProtection struct {
 	RequireSDKCompat        bool      `json:"requireSdkCompat"`
 	RequireCleanSunset      bool      `json:"requireCleanSunset"`
 	UsageLookbackDays       int       `json:"usageLookbackDays"`
-	EvalGateMode            string    `json:"evalGateMode"`         // replay | live | off
-	FunctionTestGateMode    string    `json:"functionTestGateMode"` // OFF | WARN | BLOCK
+	EvalGateMode            string    `json:"evalGateMode"`           // replay | live | off
+	FunctionTestGateMode    string    `json:"functionTestGateMode"`   // OFF | WARN | BLOCK
+	PersistedAssetGateMode  string    `json:"persistedAssetGateMode"` // OFF | WARN | BLOCK
 	ContributorGroups       []string  `json:"contributorGroups"`
 	ReviewerGroups          []string  `json:"reviewerGroups"`
 	MergerGroups            []string  `json:"mergerGroups"`
 	BypassGroups            []string  `json:"bypassGroups"`
 	UpdatedBy               string    `json:"updatedBy,omitempty"`
 	UpdatedAt               time.Time `json:"updatedAt,omitempty"`
+}
+
+func defaultPersistedAssetGateMode(protectionMode string) string {
+	if strings.EqualFold(strings.TrimSpace(protectionMode), ProtectionProtected) {
+		return PersistedAssetGateBlock
+	}
+	return PersistedAssetGateWarn
 }
 
 // DefaultBranchProtection returns the backward-compatible default protection policy.
@@ -71,6 +85,7 @@ func DefaultBranchProtection(orgID, ontology string) BranchProtection {
 		UsageLookbackDays:       14,
 		EvalGateMode:            EvalGateModeReplay,
 		FunctionTestGateMode:    FunctionTestGateOff,
+		PersistedAssetGateMode:  PersistedAssetGateWarn,
 		ContributorGroups:       []string{},
 		ReviewerGroups:          []string{},
 		MergerGroups:            []string{},
@@ -117,6 +132,17 @@ WHERE org_id = $1 AND ontology = $2`, orgID, ontology).Scan(
 	if strings.TrimSpace(p.FunctionTestGateMode) == "" {
 		p.FunctionTestGateMode = FunctionTestGateOff
 	}
+	var rawAssetGate string
+	if err := s.db.QueryRow(ctx, `
+SELECT COALESCE(details->>'persistedAssetGateMode', '')
+FROM oms.studio_audit
+WHERE org_id = $1 AND ontology = $2 AND action = 'PROTECTION_UPDATE' AND details->>'_kind' = $3
+ORDER BY id DESC
+LIMIT 1`, orgID, ontology, studioActionPersistedAssetGate).Scan(&rawAssetGate); err == nil && strings.TrimSpace(rawAssetGate) != "" {
+		p.PersistedAssetGateMode = strings.ToUpper(strings.TrimSpace(rawAssetGate))
+	} else {
+		p.PersistedAssetGateMode = defaultPersistedAssetGateMode(p.Mode)
+	}
 	normalizeProtectionSlices(&p)
 	return &p, nil
 }
@@ -154,6 +180,13 @@ func (s *Store) UpsertBranchProtection(ctx context.Context, p BranchProtection) 
 	}
 	if p.FunctionTestGateMode != FunctionTestGateOff && p.FunctionTestGateMode != FunctionTestGateWarn && p.FunctionTestGateMode != FunctionTestGateBlock {
 		return nil, apperr.BadRequest("INVALID_FUNCTION_TEST_GATE_MODE", "functionTestGateMode must be OFF, WARN, or BLOCK")
+	}
+	p.PersistedAssetGateMode = strings.ToUpper(strings.TrimSpace(p.PersistedAssetGateMode))
+	if p.PersistedAssetGateMode == "" {
+		p.PersistedAssetGateMode = defaultPersistedAssetGateMode(p.Mode)
+	}
+	if p.PersistedAssetGateMode != PersistedAssetGateOff && p.PersistedAssetGateMode != PersistedAssetGateWarn && p.PersistedAssetGateMode != PersistedAssetGateBlock {
+		return nil, apperr.BadRequest("INVALID_PERSISTED_ASSET_GATE_MODE", "persistedAssetGateMode must be OFF, WARN, or BLOCK")
 	}
 	normalizeProtectionSlices(&p)
 
@@ -210,6 +243,14 @@ RETURNING mode, min_approvals, min_approvals_for_breaking, require_breaking_ack,
 		&out.UpdatedBy, &out.UpdatedAt,
 	)
 	if err != nil {
+		return nil, err
+	}
+	out.PersistedAssetGateMode = p.PersistedAssetGateMode
+	if _, err := tx.Exec(ctx, `
+INSERT INTO oms.studio_audit (org_id, ontology, branch, action, actor, summary, details)
+VALUES ($1, $2, $3, 'PROTECTION_UPDATE', $4, $5, jsonb_build_object('_kind', $6::text, 'persistedAssetGateMode', $7::text))`,
+		orgID, p.Ontology, MainBranch, p.UpdatedBy,
+		"Persisted asset compatibility gate set to "+p.PersistedAssetGateMode, studioActionPersistedAssetGate, p.PersistedAssetGateMode); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

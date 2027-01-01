@@ -2166,11 +2166,15 @@ import type {
   BranchValidateResult,
   ChangeProposal,
   CommentAnchorKind,
+  GitOpsConfig,
   GlobalBranchDiff,
   InspectPackageResult,
   InstallPackageResult,
   MergeBranchResult,
+  MigrationPreviewRequest,
+  MigrationPreviewResult,
   PackageInstallRecord,
+  PortalSearchHit,
   ProposalComment,
   ProposalDetail,
   ProposalMergeOutcome,
@@ -2305,6 +2309,38 @@ export function updateBranchProtection(
     `/api/v1/ontologies/${enc(cfg.ontology)}/branch-protection`,
     cfg,
     { method: "PUT", body: policy },
+  );
+}
+
+export function previewOntologyMigrations(
+  cfg: SessionConfig,
+  req: MigrationPreviewRequest,
+): Promise<MigrationPreviewResult> {
+  return requestJson<MigrationPreviewResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/migrations/preview`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getOntologyGitOpsConfig(cfg: SessionConfig): Promise<GitOpsConfig> {
+  return requestJson<GitOpsConfig>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/gitops/config`,
+    cfg,
+  );
+}
+
+export function putOntologyGitOpsConfig(
+  cfg: SessionConfig,
+  config: Omit<GitOpsConfig, "ontology" | "updatedBy" | "updatedAt">,
+): Promise<GitOpsConfig> {
+  return requestJson<GitOpsConfig>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/gitops/config`,
+    cfg,
+    { method: "PUT", body: config },
   );
 }
 
@@ -7730,6 +7766,19 @@ export async function listOrganizationLifecycleReceipts(
 
 export function getMyPortal(cfg: SessionConfig): Promise<PortalMeResponse> {
   return requestJson<PortalMeResponse>(OMS_URL, `/api/v1/portal/me`, cfg);
+}
+
+export async function searchPortalAssets(
+  cfg: SessionConfig,
+  q: string,
+): Promise<{ query: string; hits: PortalSearchHit[] }> {
+  const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+  const res = await requestJson<{ query?: string; hits?: PortalSearchHit[] }>(
+    OMS_URL,
+    `/api/v1/portal/search${qs}`,
+    cfg,
+  );
+  return { query: res.query ?? q, hits: res.hits ?? [] };
 }
 
 export async function listPortalWorkspaces(cfg: SessionConfig): Promise<PortalWorkspace[]> {

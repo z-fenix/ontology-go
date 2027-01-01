@@ -29,7 +29,7 @@ var validPortalSlugRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,63}$`)
 
 // PortalDefaultItem identifies the landing item opened automatically when entering a portal workspace.
 type PortalDefaultItem struct {
-	Kind       string `json:"kind"` // home | app | report | agent
+	Kind       string `json:"kind"` // home | app | report | board | agent
 	Ontology   string `json:"ontology,omitempty"`
 	ResourceID string `json:"resourceId,omitempty"`
 	PageID     string `json:"pageId,omitempty"`
@@ -50,6 +50,14 @@ type PortalPinnedApp struct {
 type PortalPinnedReport struct {
 	Ontology    string `json:"ontology"`
 	ReportID    string `json:"reportId"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// PortalPinnedBoard pins one ontology-bound Quiver analytics board into an operational portal workspace.
+type PortalPinnedBoard struct {
+	Ontology    string `json:"ontology"`
+	BoardID     string `json:"boardId"`
 	Label       string `json:"label,omitempty"`
 	Description string `json:"description,omitempty"`
 }
@@ -75,6 +83,7 @@ type PortalWorkspace struct {
 	DefaultItem        *PortalDefaultItem   `json:"defaultItem,omitempty"`
 	PinnedApps         []PortalPinnedApp    `json:"pinnedApps"`
 	PinnedReports      []PortalPinnedReport `json:"pinnedReports"`
+	PinnedBoards       []PortalPinnedBoard  `json:"pinnedBoards"`
 	PinnedAgents       []PortalPinnedAgent  `json:"pinnedAgents"`
 	ShowInbox          bool                 `json:"showInbox"`
 	AllowConsoleSwitch bool                 `json:"allowConsoleSwitch"`
@@ -112,6 +121,26 @@ type PortalReportSummary struct {
 	Description string
 }
 
+// PortalBoardSummary holds name/description metadata of a caller-visible Quiver Board.
+type PortalBoardSummary struct {
+	ID          string
+	Ontology    string
+	Name        string
+	Description string
+}
+
+// PortalSearchHit represents one operational asset returned by GET /api/v1/portal/search (never admin console routes).
+type PortalSearchHit struct {
+	Kind          string `json:"kind"` // app | report | board | agent
+	WorkspaceSlug string `json:"workspaceSlug,omitempty"`
+	Ontology      string `json:"ontology"`
+	ResourceID    string `json:"resourceId"`
+	PageID        string `json:"pageId,omitempty"`
+	Title         string `json:"title"`
+	Description   string `json:"description,omitempty"`
+	Icon          string `json:"icon,omitempty"`
+}
+
 // PortalMeResponse is returned by GET /api/v1/portal/me after server-side permission trimming.
 type PortalMeResponse struct {
 	OrgID            string                  `json:"orgId"`
@@ -124,7 +153,7 @@ type PortalMeResponse struct {
 	AccessibleAgents []PortalAccessibleAgent `json:"accessibleAgents"`
 }
 
-// PortalStore persists operational portal workspaces and checks LiveReport visibility.
+// PortalStore persists operational portal workspaces and checks LiveReport and Quiver Board visibility.
 type PortalStore interface {
 	ListWorkspaces(ctx context.Context) ([]PortalWorkspace, error)
 	GetWorkspace(ctx context.Context, idOrSlug string) (*PortalWorkspace, error)
@@ -132,6 +161,7 @@ type PortalStore interface {
 	UpdateWorkspace(ctx context.Context, idOrSlug string, ws PortalWorkspace) (*PortalWorkspace, error)
 	DeleteWorkspace(ctx context.Context, idOrSlug string) error
 	FilterVisibleReports(ctx context.Context, p auth.Principal, isAdmin bool, refs []PortalPinnedReport) (map[string]PortalReportSummary, error)
+	FilterVisibleBoards(ctx context.Context, p auth.Principal, isAdmin bool, refs []PortalPinnedBoard) (map[string]PortalBoardSummary, error)
 }
 
 // PGPortalStore implements PortalStore over PostgreSQL 19 with strict tenant RLS.
@@ -196,9 +226,9 @@ func sanitizePortalWorkspaceInput(ws PortalWorkspace) (PortalWorkspace, error) {
 		switch ws.DefaultItem.Kind {
 		case "":
 			ws.DefaultItem = nil
-		case "home", "app", "report", "agent":
+		case "home", "app", "report", "board", "agent":
 		default:
-			return ws, apperr.BadRequest("INVALID_DEFAULT_ITEM", "defaultItem.kind %q must be home, app, report, or agent", ws.DefaultItem.Kind)
+			return ws, apperr.BadRequest("INVALID_DEFAULT_ITEM", "defaultItem.kind %q must be home, app, report, board, or agent", ws.DefaultItem.Kind)
 		}
 	}
 
@@ -241,6 +271,25 @@ func sanitizePortalWorkspaceInput(ws PortalWorkspace) (PortalWorkspace, error) {
 		reports = append(reports, rp)
 	}
 	ws.PinnedReports = reports
+
+	boards := make([]PortalPinnedBoard, 0, len(ws.PinnedBoards))
+	seenBoards := map[string]bool{}
+	for _, pb := range ws.PinnedBoards {
+		pb.Ontology = strings.TrimSpace(pb.Ontology)
+		pb.BoardID = strings.TrimSpace(pb.BoardID)
+		pb.Label = strings.TrimSpace(pb.Label)
+		pb.Description = strings.TrimSpace(pb.Description)
+		if pb.Ontology == "" || pb.BoardID == "" {
+			continue
+		}
+		key := pb.Ontology + ":" + pb.BoardID
+		if seenBoards[key] {
+			continue
+		}
+		seenBoards[key] = true
+		boards = append(boards, pb)
+	}
+	ws.PinnedBoards = boards
 
 	agents := make([]PortalPinnedAgent, 0, len(ws.PinnedAgents))
 	seenAgents := map[string]bool{}
@@ -316,25 +365,17 @@ func (h *Handler) loadActiveOntologiesForPortal(ctx context.Context, p auth.Prin
 	return out, nil
 }
 
-func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
-	if !h.requirePortal(w, r) {
-		return
-	}
-	ctx := r.Context()
-	p := principalFrom(r)
-	isAdmin := h.isOwner(r)
+func (h *Handler) buildPortalMeResponse(ctx context.Context, p auth.Principal, isAdmin bool) (*PortalMeResponse, error) {
 	orgID := tenant.OrgFrom(ctx)
 
 	allWorkspaces, err := h.portal.ListWorkspaces(ctx)
 	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
+		return nil, err
 	}
 
 	compiledOnts, err := h.loadActiveOntologiesForPortal(ctx, p)
 	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
+		return nil, err
 	}
 
 	visibleApps := map[string]*spec.WorkshopApp{}
@@ -401,17 +442,22 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 
 	matched := make([]PortalWorkspace, 0, len(allWorkspaces))
 	var reportRefs []PortalPinnedReport
+	var boardRefs []PortalPinnedBoard
 	for _, ws := range allWorkspaces {
 		if isAdmin || workspaceMatchesPrincipal(ws, p) {
 			matched = append(matched, ws)
 			reportRefs = append(reportRefs, ws.PinnedReports...)
+			boardRefs = append(boardRefs, ws.PinnedBoards...)
 		}
 	}
 
 	visibleReports, err := h.portal.FilterVisibleReports(ctx, p, isAdmin, reportRefs)
 	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
+		return nil, err
+	}
+	visibleBoards, err := h.portal.FilterVisibleBoards(ctx, p, isAdmin, boardRefs)
+	if err != nil {
+		return nil, err
 	}
 
 	trimmed := make([]PortalWorkspace, 0, len(matched))
@@ -476,6 +522,26 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 			allowedReportKeys[pr.Ontology+":"+pr.ReportID] = true
 		}
 
+		pinnedBoards := make([]PortalPinnedBoard, 0, len(ws.PinnedBoards))
+		allowedBoardKeys := map[string]bool{}
+		for _, pb := range ws.PinnedBoards {
+			if !p.MayUseOntology(pb.Ontology) {
+				continue
+			}
+			meta, ok := visibleBoards[pb.Ontology+":"+pb.BoardID]
+			if !ok {
+				continue
+			}
+			if pb.Label == "" {
+				pb.Label = meta.Name
+			}
+			if pb.Description == "" {
+				pb.Description = meta.Description
+			}
+			pinnedBoards = append(pinnedBoards, pb)
+			allowedBoardKeys[pb.Ontology+":"+pb.BoardID] = true
+		}
+
 		pinnedAgents := make([]PortalPinnedAgent, 0, len(ws.PinnedAgents))
 		allowedAgentKeys := map[string]bool{}
 		for _, pag := range ws.PinnedAgents {
@@ -510,6 +576,10 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 				if allowedReportKeys[cp.Ontology+":"+cp.ResourceID] {
 					defItem = &cp
 				}
+			case "board":
+				if allowedBoardKeys[cp.Ontology+":"+cp.ResourceID] {
+					defItem = &cp
+				}
 			case "agent":
 				if allowedAgentKeys[cp.Ontology+":"+cp.ResourceID] {
 					defItem = &cp
@@ -519,6 +589,7 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 
 		ws.PinnedApps = pinnedApps
 		ws.PinnedReports = pinnedReports
+		ws.PinnedBoards = pinnedBoards
 		ws.PinnedAgents = pinnedAgents
 		ws.DefaultItem = defItem
 		trimmed = append(trimmed, ws)
@@ -531,8 +602,7 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 		canSwitchConsole = true
 	}
 
-	w.Header().Add("Vary", "Authorization")
-	httpx.WriteJSON(w, http.StatusOK, PortalMeResponse{
+	return &PortalMeResponse{
 		OrgID:            orgID,
 		Actor:            p.ID,
 		IsAdmin:          isAdmin,
@@ -541,6 +611,149 @@ func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
 		Workspaces:       trimmed,
 		AccessibleApps:   accessibleApps,
 		AccessibleAgents: accessibleAgents,
+	}, nil
+}
+
+func (h *Handler) getPortalMe(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePortal(w, r) {
+		return
+	}
+	res, err := h.buildPortalMeResponse(r.Context(), principalFrom(r), h.isOwner(r))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.Header().Add("Vary", "Authorization")
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// searchPortal implements GET /api/v1/portal/search?q=... scoped strictly to caller-visible
+// operational portal assets (apps, reports, boards, agents) — NEVER exposing admin console routes.
+func (h *Handler) searchPortal(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePortal(w, r) {
+		return
+	}
+	me, err := h.buildPortalMeResponse(r.Context(), principalFrom(r), h.isOwner(r))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rawQ := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := strings.ToLower(rawQ)
+	matches := func(fields ...string) bool {
+		if q == "" {
+			return true
+		}
+		for _, f := range fields {
+			if strings.Contains(strings.ToLower(f), q) {
+				return true
+			}
+		}
+		return false
+	}
+
+	hits := make([]PortalSearchHit, 0)
+	seen := map[string]bool{}
+	addHit := func(hit PortalSearchHit) {
+		key := hit.Kind + ":" + hit.Ontology + ":" + hit.ResourceID + ":" + hit.PageID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		if matches(hit.Title, hit.Description, hit.ResourceID, hit.Ontology, hit.WorkspaceSlug) {
+			hits = append(hits, hit)
+		}
+	}
+
+	for _, ws := range me.Workspaces {
+		for _, a := range ws.PinnedApps {
+			title := a.Label
+			if title == "" {
+				title = a.AppName
+			}
+			addHit(PortalSearchHit{
+				Kind:          "app",
+				WorkspaceSlug: ws.Slug,
+				Ontology:      a.Ontology,
+				ResourceID:    a.AppName,
+				PageID:        a.PageID,
+				Title:         title,
+				Description:   a.Description,
+				Icon:          a.Icon,
+			})
+		}
+		for _, rp := range ws.PinnedReports {
+			title := rp.Label
+			if title == "" {
+				title = rp.ReportID
+			}
+			addHit(PortalSearchHit{
+				Kind:          "report",
+				WorkspaceSlug: ws.Slug,
+				Ontology:      rp.Ontology,
+				ResourceID:    rp.ReportID,
+				Title:         title,
+				Description:   rp.Description,
+			})
+		}
+		for _, pb := range ws.PinnedBoards {
+			title := pb.Label
+			if title == "" {
+				title = pb.BoardID
+			}
+			addHit(PortalSearchHit{
+				Kind:          "board",
+				WorkspaceSlug: ws.Slug,
+				Ontology:      pb.Ontology,
+				ResourceID:    pb.BoardID,
+				Title:         title,
+				Description:   pb.Description,
+			})
+		}
+		for _, ag := range ws.PinnedAgents {
+			title := ag.Label
+			if title == "" {
+				title = ag.AgentName
+			}
+			addHit(PortalSearchHit{
+				Kind:          "agent",
+				WorkspaceSlug: ws.Slug,
+				Ontology:      ag.Ontology,
+				ResourceID:    ag.AgentName,
+				Title:         title,
+				Description:   ag.Description,
+			})
+		}
+	}
+
+	// Include accessible operational apps & agents when caller has no workspace pins yet (still strictly zero admin routes).
+	for _, a := range me.AccessibleApps {
+		addHit(PortalSearchHit{
+			Kind:        "app",
+			Ontology:    a.Ontology,
+			ResourceID:  a.AppName,
+			Title:       a.DisplayName,
+			Description: a.Description,
+			Icon:        a.Icon,
+		})
+	}
+	for _, ag := range me.AccessibleAgents {
+		addHit(PortalSearchHit{
+			Kind:        "agent",
+			Ontology:    ag.Ontology,
+			ResourceID:  ag.AgentName,
+			Title:       ag.DisplayName,
+			Description: ag.Description,
+		})
+	}
+
+	if len(hits) > 50 {
+		hits = hits[:50]
+	}
+	w.Header().Add("Vary", "Authorization")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"query": rawQ,
+		"hits":  hits,
 	})
 }
 
@@ -617,6 +830,14 @@ func (h *Handler) deletePortalWorkspace(w http.ResponseWriter, r *http.Request) 
 
 // ---------- PostgreSQL 19 Strict-RLS Store ----------
 
+type portalDefaultItemEnvelope struct {
+	Kind         string              `json:"kind,omitempty"`
+	Ontology     string              `json:"ontology,omitempty"`
+	ResourceID   string              `json:"resourceId,omitempty"`
+	PageID       string              `json:"pageId,omitempty"`
+	PinnedBoards []PortalPinnedBoard `json:"_pinnedBoards,omitempty"`
+}
+
 func scanPortalWorkspace(row pgx.Row) (PortalWorkspace, error) {
 	var ws PortalWorkspace
 	var defRaw, appsRaw, reportsRaw, agentsRaw []byte
@@ -634,10 +855,21 @@ func scanPortalWorkspace(row pgx.Row) (PortalWorkspace, error) {
 	if ws.TargetGroups == nil {
 		ws.TargetGroups = []string{}
 	}
+	ws.PinnedBoards = []PortalPinnedBoard{}
 	if len(defRaw) > 0 && string(defRaw) != "{}" && string(defRaw) != "null" {
-		var di PortalDefaultItem
-		if json.Unmarshal(defRaw, &di) == nil && di.Kind != "" {
-			ws.DefaultItem = &di
+		var env portalDefaultItemEnvelope
+		if json.Unmarshal(defRaw, &env) == nil {
+			if env.Kind != "" {
+				ws.DefaultItem = &PortalDefaultItem{
+					Kind:       env.Kind,
+					Ontology:   env.Ontology,
+					ResourceID: env.ResourceID,
+					PageID:     env.PageID,
+				}
+			}
+			if len(env.PinnedBoards) > 0 {
+				ws.PinnedBoards = env.PinnedBoards
+			}
 		}
 	}
 	_ = json.Unmarshal(appsRaw, &ws.PinnedApps)
@@ -657,8 +889,21 @@ func scanPortalWorkspace(row pgx.Row) (PortalWorkspace, error) {
 
 func marshalPortalJSONFields(ws PortalWorkspace) (string, string, string, string) {
 	defJSON := "{}"
-	if ws.DefaultItem != nil {
-		if b, err := json.Marshal(ws.DefaultItem); err == nil {
+	var env portalDefaultItemEnvelope
+	hasEnv := false
+	if ws.DefaultItem != nil && ws.DefaultItem.Kind != "" {
+		env.Kind = ws.DefaultItem.Kind
+		env.Ontology = ws.DefaultItem.Ontology
+		env.ResourceID = ws.DefaultItem.ResourceID
+		env.PageID = ws.DefaultItem.PageID
+		hasEnv = true
+	}
+	if len(ws.PinnedBoards) > 0 {
+		env.PinnedBoards = ws.PinnedBoards
+		hasEnv = true
+	}
+	if hasEnv {
+		if b, err := json.Marshal(env); err == nil {
 			defJSON = string(b)
 		}
 	}
@@ -902,6 +1147,66 @@ WHERE r.org_id = $1
 	return out, err
 }
 
+func (s *PGPortalStore) FilterVisibleBoards(ctx context.Context, p auth.Principal, isAdmin bool, refs []PortalPinnedBoard) (map[string]PortalBoardSummary, error) {
+	out := map[string]PortalBoardSummary{}
+	if len(refs) == 0 || s.Pool == nil {
+		return out, nil
+	}
+	ids := make([]string, 0, len(refs))
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		if ref.BoardID == "" || seen[ref.BoardID] {
+			continue
+		}
+		seen[ref.BoardID] = true
+		ids = append(ids, ref.BoardID)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	groups := p.Groups
+	if groups == nil {
+		groups = []string{}
+	}
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT b.id, b.ontology, b.name, b.description
+FROM query.quiver_board b
+WHERE b.org_id = $1
+  AND b.id = ANY($2::text[])
+  AND (
+    $3::boolean
+    OR b.visibility = 'ORG'
+    OR b.created_by = $4
+    OR EXISTS (
+      SELECT 1 FROM query.quiver_board_share s
+      WHERE s.org_id = b.org_id
+        AND s.board_id = b.id
+        AND (
+          (s.principal_kind = 'USER' AND s.principal_id = $4)
+          OR (s.principal_kind = 'GROUP' AND s.principal_id = ANY($5::text[]))
+        )
+    )
+  )`, orgID, ids, isAdmin, p.ID, groups)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b PortalBoardSummary
+			if err := rows.Scan(&b.ID, &b.Ontology, &b.Name, &b.Description); err != nil {
+				return err
+			}
+			if p.MayUseOntology(b.Ontology) {
+				out[b.Ontology+":"+b.ID] = b
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 // ---------- In-Memory Store (for unit tests) ----------
 
 // MemPortalStore is an org-isolated in-memory PortalStore used in unit tests.
@@ -911,6 +1216,14 @@ type MemPortalStore struct {
 	reports map[string]struct {
 		OrgID      string
 		Summary    PortalReportSummary
+		Visibility string
+		CreatedBy  string
+		Users      []string
+		Groups     []string
+	}
+	boards map[string]struct {
+		OrgID      string
+		Summary    PortalBoardSummary
 		Visibility string
 		CreatedBy  string
 		Users      []string
@@ -930,6 +1243,38 @@ func NewMemPortalStore() *MemPortalStore {
 			Users      []string
 			Groups     []string
 		}{},
+		boards: map[string]struct {
+			OrgID      string
+			Summary    PortalBoardSummary
+			Visibility string
+			CreatedBy  string
+			Users      []string
+			Groups     []string
+		}{},
+	}
+}
+
+// SeedBoard registers a QuiverBoard record inside MemPortalStore for visibility trimming tests.
+func (m *MemPortalStore) SeedBoard(orgID, ontology, id, name, visibility, createdBy string, users, groups []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	m.boards[orgID+":"+ontology+":"+id] = struct {
+		OrgID      string
+		Summary    PortalBoardSummary
+		Visibility string
+		CreatedBy  string
+		Users      []string
+		Groups     []string
+	}{
+		OrgID:      orgID,
+		Summary:    PortalBoardSummary{ID: id, Ontology: ontology, Name: name},
+		Visibility: visibility,
+		CreatedBy:  createdBy,
+		Users:      users,
+		Groups:     groups,
 	}
 }
 
@@ -1074,6 +1419,32 @@ func (m *MemPortalStore) FilterVisibleReports(ctx context.Context, p auth.Princi
 		}
 		if visible {
 			out[ref.Ontology+":"+ref.ReportID] = rec.Summary
+		}
+	}
+	return out, nil
+}
+
+func (m *MemPortalStore) FilterVisibleBoards(ctx context.Context, p auth.Principal, isAdmin bool, refs []PortalPinnedBoard) (map[string]PortalBoardSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	out := map[string]PortalBoardSummary{}
+	for _, ref := range refs {
+		rec, ok := m.boards[orgID+":"+ref.Ontology+":"+ref.BoardID]
+		if !ok || !p.MayUseOntology(ref.Ontology) {
+			continue
+		}
+		visible := isAdmin || rec.Visibility == "ORG" || rec.CreatedBy == p.ID || slices.Contains(rec.Users, p.ID)
+		if !visible {
+			for _, g := range p.Groups {
+				if slices.Contains(rec.Groups, g) {
+					visible = true
+					break
+				}
+			}
+		}
+		if visible {
+			out[ref.Ontology+":"+ref.BoardID] = rec.Summary
 		}
 	}
 	return out, nil

@@ -529,6 +529,201 @@ func renderLiveReportPDF(ev *EvaluatedLiveReport, watermark, digestHex string) (
 				sec.GraphViewName, sec.GraphNodeCount, sec.GraphEdgeCount)
 			writeWrapped(summary, 9.5, 15, 51, 65, 85)
 			curY += 8
+
+		case "timeseries":
+			if len(sec.TimeSeriesPoints) == 0 {
+				writeWrapped("(No telemetry points in window)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			if sec.TimeSeriesStats != nil {
+				st := sec.TimeSeriesStats
+				ensureSpace(32)
+				pdf.SetFillColor(239, 246, 255)
+				pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 24, "F")
+				_ = pdf.SetFont("cjk", "", 8.5)
+				pdf.SetTextColor(29, 78, 216)
+				pdf.SetXY(marginL+10, curY+7)
+				unitSuffix := ""
+				if sec.Unit != "" {
+					unitSuffix = " " + sec.Unit
+				}
+				_ = pdf.Cell(nil, fmt.Sprintf("Points: %d  |  Min: %.2f%s  |  Avg: %.2f%s  |  Max: %.2f%s  |  Latest: %.2f%s",
+					st.Count, st.Min, unitSuffix, st.Avg, unitSuffix, st.Max, unitSuffix, st.Latest, unitSuffix))
+				curY += 30
+			}
+			ensureSpace(96)
+			boxX, boxY, boxW, boxH := marginL+20, curY+6, bodyW-40, 70.0
+			pdf.SetStrokeColor(203, 213, 225)
+			pdf.SetLineWidth(0.7)
+			pdf.Line(boxX, boxY, boxX, boxY+boxH)
+			pdf.Line(boxX, boxY+boxH, boxX+boxW, boxY+boxH)
+			pts := sec.TimeSeriesPoints
+			minV, maxV := pts[0].Value, pts[0].Value
+			for _, pt := range pts {
+				if pt.Value < minV {
+					minV = pt.Value
+				}
+				if pt.Value > maxV {
+					maxV = pt.Value
+				}
+			}
+			span := maxV - minV
+			if span == 0 {
+				span = 1
+			}
+			stepX := boxW
+			if len(pts) > 1 {
+				stepX = boxW / float64(len(pts)-1)
+			}
+			pdf.SetStrokeColor(37, 99, 235)
+			pdf.SetLineWidth(1.4)
+			var prevX, prevY float64
+			for pi, pt := range pts {
+				px := boxX + float64(pi)*stepX
+				py := boxY + boxH - ((pt.Value-minV)/span)*(boxH-10) - 4
+				if pi > 0 {
+					pdf.Line(prevX, prevY, px, py)
+				}
+				pdf.SetFillColor(37, 99, 235)
+				pdf.RectFromUpperLeftWithStyle(px-1.8, py-1.8, 3.6, 3.6, "F")
+				prevX, prevY = px, py
+			}
+			curY += 90
+
+		case "spatial_map":
+			if len(sec.SpatialFeatures) == 0 {
+				writeWrapped("(No visible geospatial features)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			ensureSpace(120)
+			boxX, boxY, boxW, boxH := marginL+12, curY+4, bodyW-24, 88.0
+			pdf.SetFillColor(248, 250, 252)
+			pdf.RectFromUpperLeftWithStyle(boxX, boxY, boxW, boxH, "F")
+			pdf.SetStrokeColor(203, 213, 225)
+			pdf.SetLineWidth(0.6)
+			pdf.RectFromUpperLeftWithStyle(boxX, boxY, boxW, boxH, "D")
+			minLat, maxLat := sec.SpatialFeatures[0].Lat, sec.SpatialFeatures[0].Lat
+			minLon, maxLon := sec.SpatialFeatures[0].Lon, sec.SpatialFeatures[0].Lon
+			for _, f := range sec.SpatialFeatures {
+				if f.Lat < minLat {
+					minLat = f.Lat
+				}
+				if f.Lat > maxLat {
+					maxLat = f.Lat
+				}
+				if f.Lon < minLon {
+					minLon = f.Lon
+				}
+				if f.Lon > maxLon {
+					maxLon = f.Lon
+				}
+			}
+			latSpan := maxLat - minLat
+			if latSpan == 0 {
+				latSpan = 1
+			}
+			lonSpan := maxLon - minLon
+			if lonSpan == 0 {
+				lonSpan = 1
+			}
+			_ = pdf.SetFont("cjk", "", 7)
+			for fi, f := range sec.SpatialFeatures {
+				px := boxX + 14 + ((f.Lon-minLon)/lonSpan)*(boxW-28)
+				py := boxY + boxH - 12 - ((f.Lat-minLat)/latSpan)*(boxH-24)
+				pdf.SetFillColor(16, 185, 129)
+				pdf.RectFromUpperLeftWithStyle(px-2.5, py-2.5, 5, 5, "F")
+				if fi < 8 {
+					pdf.SetTextColor(30, 41, 59)
+					pdf.SetXY(px+4, py-4)
+					_ = pdf.Cell(nil, clipRunes(f.Title, 14))
+				}
+			}
+			curY += boxH + 10
+			writeWrapped(fmt.Sprintf("Plotted %d visible geospatial features (Lat %.3f..%.3f, Lon %.3f..%.3f)",
+				len(sec.SpatialFeatures), minLat, maxLat, minLon, maxLon), 8, 13, 100, 116, 139)
+			curY += 6
+
+		case "quiver_card":
+			if sec.QuiverCard == nil {
+				writeWrapped("(Quiver card unavailable)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			qc := sec.QuiverCard
+			writeWrapped(fmt.Sprintf("Quiver Board: %s (%s) · Card: %s", qc.BoardName, qc.BoardID, qc.CardTitle), 8.5, 13, 71, 85, 105)
+			if qc.MetricValue != nil {
+				ensureSpace(34)
+				pdf.SetFillColor(238, 242, 255)
+				pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 28, "F")
+				_ = pdf.SetFont("cjk", "", 13)
+				pdf.SetTextColor(67, 56, 202)
+				pdf.SetXY(marginL+10, curY+7)
+				valText := fmt.Sprintf("%.2f", *qc.MetricValue)
+				if math.Mod(*qc.MetricValue, 1) == 0 {
+					valText = fmt.Sprintf("%.0f", *qc.MetricValue)
+				}
+				if qc.Unit != "" {
+					valText += " " + qc.Unit
+				}
+				_ = pdf.Cell(nil, valText)
+				curY += 34
+			} else if len(qc.Buckets) > 0 {
+				maxVal := 0.0
+				for _, b := range qc.Buckets {
+					if b.Value > maxVal {
+						maxVal = b.Value
+					}
+				}
+				for _, b := range qc.Buckets {
+					ensureSpace(16)
+					_ = pdf.SetFont("cjk", "", 8.5)
+					pdf.SetTextColor(30, 41, 59)
+					pdf.SetXY(marginL+4, curY+2)
+					_ = pdf.Cell(nil, clipRunes(b.Key, 24))
+					barW := 0.0
+					if maxVal > 0 {
+						barW = (b.Value / maxVal) * 220.0
+					}
+					if barW < 2 && b.Value > 0 {
+						barW = 2
+					}
+					pdf.SetFillColor(99, 102, 241)
+					pdf.RectFromUpperLeftWithStyle(marginL+175, curY+3, barW, 8, "F")
+					pdf.SetXY(marginL+405, curY+2)
+					_ = pdf.Cell(nil, fmt.Sprintf("%.2f", b.Value))
+					curY += 15
+				}
+			}
+			curY += 8
+
+		case "scenario_summary":
+			if sec.ScenarioSummary == nil {
+				writeWrapped("(No scenario delta summary available)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			ss := sec.ScenarioSummary
+			ensureSpace(38)
+			pdf.SetFillColor(245, 243, 255)
+			pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 28, "F")
+			_ = pdf.SetFont("cjk", "", 9)
+			pdf.SetTextColor(91, 33, 182)
+			pdf.SetXY(marginL+10, curY+9)
+			_ = pdf.Cell(nil, clipRunes(fmt.Sprintf("Scenario: %s (%s)  |  +%d Created  |  ~%d Modified  |  -%d Deleted",
+				ss.Title, ss.Status, ss.CreatedCount, ss.ModifiedCount, ss.DeletedCount), 95))
+			curY += 34
+			for _, ch := range ss.SampleChanges {
+				ensureSpace(15)
+				_ = pdf.SetFont("cjk", "", 8)
+				pdf.SetTextColor(51, 65, 85)
+				pdf.SetXY(marginL+6, curY+2)
+				_ = pdf.Cell(nil, clipRunes(fmt.Sprintf("[%s] %s:%s  fields: %s",
+					ch.Op, ch.ObjectType, ch.PK, strings.Join(ch.ChangedFields, ", ")), 95))
+				curY += 14
+			}
+			curY += 8
 		}
 	}
 

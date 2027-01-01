@@ -1244,6 +1244,9 @@ func extractQuiverCardLineage(card map[string]any, ont *spec.CompiledOntology, q
 }
 
 func extractLiveReportSectionLineage(sec map[string]any, ont *spec.CompiledOntology, repID string, addEdge func(from, to, rel string)) {
+	if qbID, ok := sec["quiverBoardId"].(string); ok && strings.TrimSpace(qbID) != "" {
+		addEdge("quiver_board:"+strings.TrimSpace(qbID), repID, "REPORT_EMBEDS_QUIVER_BOARD")
+	}
 	otName, _ := sec["objectType"].(string)
 	ot := ont.ObjectTypes[otName]
 	if ot == nil {
@@ -1256,7 +1259,7 @@ func extractLiveReportSectionLineage(sec map[string]any, ont *spec.CompiledOntol
 			addEdge("prop:"+otName+"."+field, repID, "REPORT_DISPLAYS_PROP")
 		}
 	}
-	for _, fk := range []string{"field", "groupBy"} {
+	for _, fk := range []string{"field", "groupBy", "geoProperty", "stateProperty"} {
 		if fv, ok := sec[fk].(string); ok {
 			addProp(fv)
 		}

@@ -866,6 +866,131 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/migrations/preview:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: previewOntologyMigrations
+      summary: Preview declared ontology migrations with zero side effects inside a rolled-back savepoint
+      description: >-
+        Evaluates declared transformProperty, castProperty, renameProperty, and backfill migrations against up to
+        50 caller-visible live rows inside a PostgreSQL SAVEPOINT that is unconditionally rolled back. Honors
+        object markings and Restricted Views before evaluating expressions or returning before/after samples.
+      tags:
+      - migrations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                branch:
+                  type: string
+                proposalId:
+                  type: string
+                sampleLimit:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                files:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+      responses:
+        '200':
+          description: Zero-side-effect before/after migration sample preview.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/gitops/config:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getOntologyGitOpsConfig
+      summary: Get inbound GitOps webhook verification and commit status writeback configuration
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Current ontology GitOps webhook configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      operationId: putOntologyGitOpsConfig
+      summary: Configure inbound GitOps webhook verification (GitHub, GitLab, Gitea) and 10-gate status writeback
+      tags:
+      - branches
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated ontology GitOps webhook configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/gitops/webhook:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: handleOntologyGitOpsWebhook
+      summary: Receive signed inbound GitOps push or pull-request webhook, open/update draft branch proposal, run all 10 gates, and write commit status
+      security: []
+      tags:
+      - branches
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Draft branch and proposal synced with 10-gate evaluation summary and commit status writeback state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          description: Missing or invalid provider HMAC signature.
+        '403':
+          description: Webhook disabled or attempted direct push to protected main branch.
   /api/v1/ontologies/{ont}/migrations/backfills:
     parameters:
     - name: ont
@@ -1657,15 +1782,15 @@ paths:
         type: string
     get:
       operationId: getBranchProtection
-      summary: Get main branch protection and change-review role policy
+      summary: Get main branch protection, persisted-asset compatibility gate mode (OFF/WARN/BLOCK), and change-review role policy
       tags:
       - branches
       responses:
         '200':
-          description: Effective branch protection policy.
+          description: Effective branch protection policy including persistedAssetGateMode.
     put:
       operationId: putBranchProtection
-      summary: Configure main branch protection and change-review role policy
+      summary: Configure main branch protection, persisted-asset compatibility gate mode (OFF/WARN/BLOCK), and change-review role policy
       tags:
       - branches
       responses:
@@ -6054,16 +6179,43 @@ paths:
   /api/v1/portal/me:
     get:
       operationId: getPortalMe
-      summary: Resolve caller-visible operational portal workspaces and security-trimmed apps, reports, and agents
+      summary: Resolve caller-visible operational portal workspaces and security-trimmed apps, reports, pinned Quiver boards, and agents
       tags: [portal]
       responses:
         '200':
-          description: Resolved operational portal payload with defaultMode, workspaces, and accessible assets.
+          description: Resolved operational portal payload with defaultMode, workspaces (including pinnedBoards), and accessible assets.
           content:
             application/json:
               schema:
                 type: object
                 additionalProperties: true
+  /api/v1/portal/search:
+    get:
+      operationId: searchPortalAssets
+      summary: Search operational portal assets (apps, reports, Quiver boards, agents) visible to the caller without exposing admin console routes
+      tags: [portal]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Case-insensitive substring filter over title, description, resourceId, ontology, or workspace slug.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching operational portal asset hits scoped strictly to the caller's authorized portal workspaces.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query:
+                    type: string
+                  hits:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
   /api/v1/portal/workspaces:
     get:
       operationId: listPortalWorkspaces

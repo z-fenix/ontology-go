@@ -45,6 +45,8 @@ import {
   listLiveReports,
   listLiveReportSnapshots,
   listLiveReportSubscriptions,
+  listQuiverBoards,
+  listScenarios,
   listVertexGraphViews,
   renderLiveReport,
   replaceLiveReportShares,
@@ -80,7 +82,9 @@ import type {
   LiveReportSection,
   LiveReportSnapshot,
   LiveReportSubscription,
+  QuiverBoard,
   SavedObjectSetShare,
+  ScenarioMeta,
   VertexGraphView,
 } from "../types";
 import { ReportDossiersModal } from "../components/ReportDossiersModal";
@@ -111,6 +115,8 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
 
   const [reports, setReports] = useState<LiveReport[]>([]);
   const [graphViews, setGraphViews] = useState<VertexGraphView[]>([]);
+  const [quiverBoards, setQuiverBoards] = useState<QuiverBoard[]>([]);
+  const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [selectedId, setSelectedId] = useState<string>("");
@@ -165,12 +171,16 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
   const loadAll = useCallback(async () => {
     setLoadingList(true);
     try {
-      const [rpts, gvs] = await Promise.all([
+      const [rpts, gvs, qbs, scs] = await Promise.all([
         listLiveReports(session, { q: searchText || undefined }),
         listVertexGraphViews(session).catch(() => [] as VertexGraphView[]),
+        listQuiverBoards(session).catch(() => [] as QuiverBoard[]),
+        listScenarios(session).catch(() => [] as ScenarioMeta[]),
       ]);
       setReports(rpts);
       setGraphViews(gvs);
+      setQuiverBoards(qbs);
+      setScenarios(scs);
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
@@ -478,9 +488,17 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
                 ? t("viewsDossiersWorkshop.reportSectionChart")
                 : kind === "process_summary"
                   ? t("viewsDossiersWorkshop.reportSectionProcess")
-                  : kind === "table"
-                    ? t("liveReports.sectionKindTable")
-                    : t("liveReports.sectionKindGraph"),
+                  : kind === "timeseries"
+                    ? "Time-Series"
+                    : kind === "spatial_map"
+                      ? "Spatial Map"
+                      : kind === "quiver_card"
+                        ? "Quiver Card"
+                        : kind === "scenario_summary"
+                          ? "Scenario Summary"
+                          : kind === "table"
+                            ? t("liveReports.sectionKindTable")
+                            : t("liveReports.sectionKindGraph"),
     };
     if (kind === "markdown") {
       base.markdown = "";
@@ -494,6 +512,17 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
       base.objectType = defaultOT;
       base.slaThresholdSeconds = 3600;
       base.windowDays = 90;
+    } else if (kind === "timeseries") {
+      base.objectType = defaultOT;
+      base.interval = "1h";
+      base.op = "avg";
+    } else if (kind === "spatial_map") {
+      base.objectType = defaultOT;
+      base.limit = 50;
+    } else if (kind === "quiver_card") {
+      base.quiverBoardId = quiverBoards[0]?.boardId || "";
+    } else if (kind === "scenario_summary") {
+      base.scenarioId = scenarios[0]?.scenarioId || "";
     } else {
       base.objectType = defaultOT;
       if (kind === "kpi" || kind === "aggregation") base.op = "count";
@@ -928,6 +957,18 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
                   <Button size="xs" icon={<GitBranch size={11} />} onClick={() => addSection("graph_summary")}>
                     {t("liveReports.btnAddGraph")}
                   </Button>
+                  <Button size="xs" icon={<Activity size={11} />} onClick={() => addSection("timeseries")} data-testid="report-add-timeseries-btn">
+                    Time-Series
+                  </Button>
+                  <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("spatial_map")} data-testid="report-add-spatial-btn">
+                    Spatial Map
+                  </Button>
+                  <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("quiver_card")} data-testid="report-add-quiver-btn">
+                    Quiver Card
+                  </Button>
+                  <Button size="xs" icon={<GitBranch size={11} />} onClick={() => addSection("scenario_summary")} data-testid="report-add-scenario-btn">
+                    Scenario Delta
+                  </Button>
                 </div>
               )}
 
@@ -1053,6 +1094,90 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
                           {graphViews.map((g) => (
                             <option key={g.viewId} value={g.viewId}>
                               {g.name}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                      {sec.kind === "timeseries" && (
+                        <div className="flex flex-col gap-2">
+                          <Select
+                            value={sec.objectType || ""}
+                            onChange={(e) => updateSection(idx, { objectType: e.target.value, field: "" })}
+                            disabled={!canEdit}
+                            className="w-full"
+                          >
+                            <option value="">{t("liveReports.fieldObjectType")}</option>
+                            {objectTypeNames.map((name) => (
+                              <option key={name} value={name}>{name}</option>
+                            ))}
+                          </Select>
+                          <div className="grid grid-cols-2 gap-2">
+                            <Input
+                              value={sec.objectPk || ""}
+                              onChange={(e) => updateSection(idx, { objectPk: e.target.value })}
+                              placeholder="objectPk (e.g. ENG-01)"
+                              disabled={!canEdit}
+                            />
+                            <Input
+                              value={sec.field || ""}
+                              onChange={(e) => updateSection(idx, { field: e.target.value })}
+                              placeholder="timeseries property"
+                              disabled={!canEdit}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {sec.kind === "spatial_map" && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <Select
+                            value={sec.objectType || ""}
+                            onChange={(e) => updateSection(idx, { objectType: e.target.value, geoProperty: "" })}
+                            disabled={!canEdit}
+                          >
+                            <option value="">{t("liveReports.fieldObjectType")}</option>
+                            {objectTypeNames.map((name) => (
+                              <option key={name} value={name}>{name}</option>
+                            ))}
+                          </Select>
+                          <Input
+                            value={sec.geoProperty || ""}
+                            onChange={(e) => updateSection(idx, { geoProperty: e.target.value })}
+                            placeholder="geoProperty"
+                            disabled={!canEdit}
+                          />
+                        </div>
+                      )}
+                      {sec.kind === "quiver_card" && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <Select
+                            value={sec.quiverBoardId || ""}
+                            onChange={(e) => updateSection(idx, { quiverBoardId: e.target.value })}
+                            disabled={!canEdit}
+                          >
+                            <option value="">Quiver Board</option>
+                            {quiverBoards.map((b) => (
+                              <option key={b.boardId} value={b.boardId}>{b.name}</option>
+                            ))}
+                          </Select>
+                          <Input
+                            value={sec.quiverCardId || ""}
+                            onChange={(e) => updateSection(idx, { quiverCardId: e.target.value })}
+                            placeholder="cardId (optional)"
+                            disabled={!canEdit}
+                          />
+                        </div>
+                      )}
+                      {sec.kind === "scenario_summary" && (
+                        <Select
+                          value={sec.scenarioId || ""}
+                          onChange={(e) => updateSection(idx, { scenarioId: e.target.value })}
+                          disabled={!canEdit}
+                          className="w-full"
+                        >
+                          <option value="">Scenario</option>
+                          {scenarios.map((sc) => (
+                            <option key={sc.scenarioId} value={sc.scenarioId}>
+                              {sc.name} ({sc.status})
                             </option>
                           ))}
                         </Select>
@@ -1298,6 +1423,104 @@ export function LiveReportsView({ ontology, session, linkedReport = null, onLink
                                 ))}
                               </tbody>
                             </table>
+                          </div>
+                        )
+                      ) : sec.kind === "timeseries" ? (
+                        !sec.timeseriesPoints || sec.timeseriesPoints.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2" data-testid="report-section-timeseries">
+                            {sec.timeseriesStats && (
+                              <div className="flex flex-wrap gap-2 text-[11px]">
+                                <Badge tone="blue" mono>Points: {sec.timeseriesStats.count}</Badge>
+                                <Badge tone="neutral" mono>Min: {sec.timeseriesStats.min.toFixed(2)}{sec.unit ? ` ${sec.unit}` : ""}</Badge>
+                                <Badge tone="neutral" mono>Avg: {sec.timeseriesStats.avg.toFixed(2)}{sec.unit ? ` ${sec.unit}` : ""}</Badge>
+                                <Badge tone="green" mono>Max: {sec.timeseriesStats.max.toFixed(2)}{sec.unit ? ` ${sec.unit}` : ""}</Badge>
+                              </div>
+                            )}
+                            <div style={{ width: "100%", height: 180 }}>
+                              <ResponsiveContainer width="100%" height="100%">
+                                <LineChart data={sec.timeseriesPoints}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                                  <XAxis dataKey="timestamp" tick={{ fontSize: 10 }} />
+                                  <YAxis tick={{ fontSize: 10 }} />
+                                  <ReTooltip />
+                                  <Line type="monotone" dataKey="value" stroke="#3b82f6" strokeWidth={2} dot={false} isAnimationActive={false} />
+                                </LineChart>
+                              </ResponsiveContainer>
+                            </div>
+                          </div>
+                        )
+                      ) : sec.kind === "spatial_map" ? (
+                        !sec.spatialFeatures || sec.spatialFeatures.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2" data-testid="report-section-spatial-map">
+                            <Badge tone="green" mono>{sec.spatialFeatures.length} features</Badge>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {sec.spatialFeatures.slice(0, 12).map((ft) => (
+                                <div
+                                  key={ft.pk}
+                                  className="rounded border px-2 py-1 text-[11.5px] flex items-center justify-between gap-2"
+                                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                                >
+                                  <span className="truncate font-medium">{ft.title || ft.pk}</span>
+                                  <span className="font-mono-num text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                    {ft.lat.toFixed(3)}, {ft.lon.toFixed(3)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      ) : sec.kind === "quiver_card" ? (
+                        !sec.quiverCard ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2" data-testid="report-section-quiver-card">
+                            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                              {sec.quiverCard.boardName || sec.quiverCard.boardId} · {sec.quiverCard.cardTitle || sec.quiverCard.cardId}
+                            </div>
+                            {sec.quiverCard.metricValue !== undefined && sec.quiverCard.metricValue !== null ? (
+                              <div className="text-[20px] font-bold font-mono-num" style={{ color: "var(--accent)" }}>
+                                {sec.quiverCard.metricValue}{sec.quiverCard.unit ? ` ${sec.quiverCard.unit}` : ""}
+                              </div>
+                            ) : (sec.quiverCard.buckets?.length ?? 0) > 0 ? (
+                              <div className="flex flex-col gap-1">
+                                {(sec.quiverCard.buckets ?? []).map((b) => (
+                                  <div key={b.key} className="flex items-center justify-between text-[12px]">
+                                    <span>{b.key}</span>
+                                    <span className="font-mono-num font-semibold">{b.value}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        )
+                      ) : sec.kind === "scenario_summary" ? (
+                        !sec.scenarioSummary ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-2" data-testid="report-section-scenario-summary">
+                            <div className="flex flex-wrap gap-2">
+                              <Badge tone="blue">{sec.scenarioSummary.title || sec.scenarioSummary.scenarioId}</Badge>
+                              <Badge tone="green" mono>+{sec.scenarioSummary.createdCount}</Badge>
+                              <Badge tone="amber" mono>~{sec.scenarioSummary.modifiedCount}</Badge>
+                              <Badge tone="red" mono>-{sec.scenarioSummary.deletedCount}</Badge>
+                            </div>
+                            {(sec.scenarioSummary.sampleChanges ?? []).slice(0, 8).map((ch, ci) => (
+                              <div key={`${ch.objectType}-${ch.pk}-${ci}`} className="font-mono-num text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                                [{ch.op}] {ch.objectType}:{ch.pk} {ch.changedFields?.length ? `(${ch.changedFields.join(", ")})` : ""}
+                              </div>
+                            ))}
                           </div>
                         )
                       ) : (

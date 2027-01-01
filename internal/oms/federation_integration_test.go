@@ -223,8 +223,8 @@ func TestIntegrationCrossOntologyFederationRLSAndProposalGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get proposal detail: %v", err)
 	}
-	if len(detail.Checks) != 9 {
-		t.Fatalf("expected 9 checks, got %d", len(detail.Checks))
+	if len(detail.Checks) != 10 {
+		t.Fatalf("expected 10 checks, got %d", len(detail.Checks))
 	}
 	var gate7 *ProposalCheck
 	for i := range detail.Checks {

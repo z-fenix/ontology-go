@@ -41,23 +41,31 @@ type LiveReportParameter struct {
 }
 
 // LiveReportSection declares one declarative section inside an ontology-bound live report.
-// Supported kinds: markdown | kpi | aggregation | chart | table | graph_summary | process_summary.
+// Supported kinds: markdown | kpi | aggregation | chart | table | graph_summary | process_summary | timeseries | spatial_map | quiver_card | scenario_summary.
 type LiveReportSection struct {
 	ID                  string          `json:"id"`
-	Kind                string          `json:"kind"` // markdown | kpi | aggregation | chart | table | graph_summary | process_summary
+	Kind                string          `json:"kind"` // markdown | kpi | aggregation | chart | table | graph_summary | process_summary | timeseries | spatial_map | quiver_card | scenario_summary
 	Title               string          `json:"title"`
 	Markdown            string          `json:"markdown,omitempty"`
 	ObjectType          string          `json:"objectType,omitempty"`
+	ObjectPK            string          `json:"objectPk,omitempty"`
+	ObjectRefParam      string          `json:"objectRefParam,omitempty"`
 	ObjectSetParam      string          `json:"objectSetParam,omitempty"`
 	Where               *objstore.Where `json:"where,omitempty"`
-	Op                  string          `json:"op,omitempty"`        // count | sum | avg | min | max | countDistinct
+	Op                  string          `json:"op,omitempty"`        // count | sum | avg | min | max | countDistinct | raw | last
+	Interval            string          `json:"interval,omitempty"`  // timeseries bucket interval e.g. 5m, 1h, 1d
 	ChartType           string          `json:"chartType,omitempty"` // bar | line | pie
 	Field               string          `json:"field,omitempty"`
+	GeoProperty         string          `json:"geoProperty,omitempty"`
 	GroupBy             string          `json:"groupBy,omitempty"`
 	Columns             []string        `json:"columns,omitempty"`
 	Unit                string          `json:"unit,omitempty"`
 	Limit               int             `json:"limit,omitempty"`
 	GraphViewID         string          `json:"graphViewId,omitempty"`
+	QuiverBoardID       string          `json:"quiverBoardId,omitempty"`
+	QuiverCardID        string          `json:"quiverCardId,omitempty"`
+	ScenarioID          string          `json:"scenarioId,omitempty"`
+	ScenarioParam       string          `json:"scenarioParam,omitempty"`
 	StateProperty       string          `json:"stateProperty,omitempty"`
 	SLAThresholdSeconds int64           `json:"slaThresholdSeconds,omitempty"`
 	WindowDays          int             `json:"windowDays,omitempty"`
@@ -137,27 +145,83 @@ type EvaluatedProcessSummary struct {
 	Bottlenecks     []EvaluatedProcessEdge `json:"bottlenecks,omitempty"`
 }
 
+// EvaluatedTimeSeriesStats summarizes telemetry values for a timeseries report section.
+type EvaluatedTimeSeriesStats struct {
+	Count  int     `json:"count"`
+	Min    float64 `json:"min"`
+	Max    float64 `json:"max"`
+	Avg    float64 `json:"avg"`
+	Latest float64 `json:"latest"`
+}
+
+// EvaluatedSpatialFeature represents one caller-visible geospatial point/centroid in a spatial_map section.
+type EvaluatedSpatialFeature struct {
+	PK      string  `json:"pk"`
+	Title   string  `json:"title,omitempty"`
+	Lat     float64 `json:"lat"`
+	Lon     float64 `json:"lon"`
+	GeoType string  `json:"geoType,omitempty"`
+}
+
+// EvaluatedQuiverCardSummary captures the live evaluated output of a Quiver board card embedded in a report.
+type EvaluatedQuiverCardSummary struct {
+	BoardID     string                  `json:"boardId"`
+	BoardName   string                  `json:"boardName,omitempty"`
+	CardID      string                  `json:"cardId"`
+	CardTitle   string                  `json:"cardTitle,omitempty"`
+	CardKind    string                  `json:"cardKind,omitempty"`
+	ObjectType  string                  `json:"objectType,omitempty"`
+	MetricValue *float64                `json:"metricValue,omitempty"`
+	Unit        string                  `json:"unit,omitempty"`
+	Buckets     []EvaluatedReportBucket `json:"buckets,omitempty"`
+}
+
+// EvaluatedScenarioChange describes one caller-visible CoW overlay delta row inside a scenario_summary section.
+type EvaluatedScenarioChange struct {
+	ObjectType    string   `json:"objectType"`
+	PK            string   `json:"pk"`
+	Op            string   `json:"op"` // CREATE | MODIFY | DELETE
+	ChangedFields []string `json:"changedFields,omitempty"`
+}
+
+// EvaluatedScenarioSummary captures live caller-trimmed CoW Scenario changes inside a report.
+type EvaluatedScenarioSummary struct {
+	ScenarioID    string                    `json:"scenarioId"`
+	Title         string                    `json:"title,omitempty"`
+	Status        string                    `json:"status,omitempty"`
+	CreatedCount  int                       `json:"createdCount"`
+	ModifiedCount int                       `json:"modifiedCount"`
+	DeletedCount  int                       `json:"deletedCount"`
+	TypeCounts    map[string]int            `json:"typeCounts,omitempty"`
+	SampleChanges []EvaluatedScenarioChange `json:"sampleChanges,omitempty"`
+}
+
 // EvaluatedReportSection is the live security-trimmed evaluation output of one LiveReportSection.
 type EvaluatedReportSection struct {
-	ID              string                   `json:"id"`
-	Kind            string                   `json:"kind"`
-	Title           string                   `json:"title"`
-	Markdown        string                   `json:"markdown,omitempty"`
-	ObjectType      string                   `json:"objectType,omitempty"`
-	ChartType       string                   `json:"chartType,omitempty"`
-	MetricValue     *float64                 `json:"metricValue,omitempty"`
-	Unit            string                   `json:"unit,omitempty"`
-	Buckets         []EvaluatedReportBucket  `json:"buckets,omitempty"`
-	Columns         []string                 `json:"columns,omitempty"`
-	Rows            []map[string]any         `json:"rows,omitempty"`
-	RowCount        int                      `json:"rowCount,omitempty"`
-	GraphViewName   string                   `json:"graphViewName,omitempty"`
-	GraphNodeCount  int                      `json:"graphNodeCount,omitempty"`
-	GraphEdgeCount  int                      `json:"graphEdgeCount,omitempty"`
-	ProcessSummary  *EvaluatedProcessSummary `json:"processSummary,omitempty"`
-	RedactedColumns []string                 `json:"redactedColumns,omitempty"`
-	MarkingsSeen    []string                 `json:"markingsSeen,omitempty"`
-	Error           string                   `json:"error,omitempty"`
+	ID               string                      `json:"id"`
+	Kind             string                      `json:"kind"`
+	Title            string                      `json:"title"`
+	Markdown         string                      `json:"markdown,omitempty"`
+	ObjectType       string                      `json:"objectType,omitempty"`
+	ChartType        string                      `json:"chartType,omitempty"`
+	MetricValue      *float64                    `json:"metricValue,omitempty"`
+	Unit             string                      `json:"unit,omitempty"`
+	Buckets          []EvaluatedReportBucket     `json:"buckets,omitempty"`
+	Columns          []string                    `json:"columns,omitempty"`
+	Rows             []map[string]any            `json:"rows,omitempty"`
+	RowCount         int                         `json:"rowCount,omitempty"`
+	GraphViewName    string                      `json:"graphViewName,omitempty"`
+	GraphNodeCount   int                         `json:"graphNodeCount,omitempty"`
+	GraphEdgeCount   int                         `json:"graphEdgeCount,omitempty"`
+	ProcessSummary   *EvaluatedProcessSummary    `json:"processSummary,omitempty"`
+	TimeSeriesPoints []TimeSeriesPoint           `json:"timeseriesPoints,omitempty"`
+	TimeSeriesStats  *EvaluatedTimeSeriesStats   `json:"timeseriesStats,omitempty"`
+	SpatialFeatures  []EvaluatedSpatialFeature   `json:"spatialFeatures,omitempty"`
+	QuiverCard       *EvaluatedQuiverCardSummary `json:"quiverCard,omitempty"`
+	ScenarioSummary  *EvaluatedScenarioSummary   `json:"scenarioSummary,omitempty"`
+	RedactedColumns  []string                    `json:"redactedColumns,omitempty"`
+	MarkingsSeen     []string                    `json:"markingsSeen,omitempty"`
+	Error            string                      `json:"error,omitempty"`
 }
 
 // EvaluatedLiveReport is returned by POST /api/v1/ontologies/{ont}/reports/{reportId}/render.
@@ -300,7 +364,8 @@ func normalizeReportSections(sections []LiveReportSection) ([]LiveReportSection,
 		seen[id] = true
 		kind := strings.TrimSpace(sec.Kind)
 		switch kind {
-		case "markdown", "kpi", "aggregation", "chart", "table", "graph_summary", "process_summary":
+		case "markdown", "kpi", "aggregation", "chart", "table", "graph_summary", "process_summary",
+			"timeseries", "spatial_map", "quiver_card", "scenario_summary":
 		default:
 			return nil, apperr.BadRequest("INVALID_REPORT", "section %q has invalid kind %q", id, sec.Kind)
 		}
@@ -1527,7 +1592,7 @@ func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, p
 		holdsType(sec.ObjectType)
 
 		var secObjSet *objstore.ObjectSetDef
-		if sec.Kind != "markdown" && sec.Kind != "graph_summary" { // these two do not query objects
+		if sec.Kind != "markdown" && sec.Kind != "graph_summary" && sec.Kind != "timeseries" && sec.Kind != "quiver_card" && sec.Kind != "scenario_summary" {
 			var rerr error
 			if secObjSet, secWhere, rerr = restrictSection(ont, sec, secWhere, resolved); rerr != nil {
 				ev.Error = rerr.Error()
@@ -1769,6 +1834,384 @@ func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, p
 				}
 				ev.ProcessSummary = ps
 			}
+
+		case "timeseries":
+			objType := strings.TrimSpace(sec.ObjectType)
+			objPK := strings.TrimSpace(interpolateReportString(sec.ObjectPK, resolved, redAll))
+			if refParam := strings.TrimSpace(sec.ObjectRefParam); refParam != "" {
+				if rp, ok := resolved[refParam]; ok && rp.Object != nil {
+					if objType == "" {
+						objType = rp.Object.Type
+					}
+					objPK = rp.Object.PK
+				}
+			}
+			ev.ObjectType = objType
+			holdsType(objType)
+			propName := strings.TrimSpace(sec.Field)
+			if objType == "" || objPK == "" || propName == "" {
+				ev.Error = "timeseries section requires objectType, objectPk (or objectRefParam), and field"
+			} else {
+				objView, _, gerr := s.Get(ctx, c, nil, objType, objPK)
+				if gerr != nil {
+					ev.Error = gerr.Error()
+				} else {
+					secMark := map[string]struct{}{}
+					for _, mk := range objView.Markings {
+						if mk != "" {
+							secMark[mk] = struct{}{}
+							markAll[mk] = struct{}{}
+						}
+					}
+					for _, rf := range objView.Redacted {
+						if rf != "" {
+							redAll[objType+"."+rf] = struct{}{}
+						}
+					}
+					if len(samplePKs) < audit.MaxSamplePKs {
+						samplePKs = append(samplePKs, objType+":"+objPK)
+					}
+					lim := sec.Limit
+					if lim <= 0 {
+						lim = 120
+					}
+					tsRes, tserr := s.GetTimeSeriesPoints(ctx, c, objType, objPK, propName, TimeSeriesPointsRequest{
+						Interval: strings.TrimSpace(sec.Interval),
+						Agg:      strings.TrimSpace(sec.Op),
+						Limit:    lim,
+					})
+					if tserr != nil {
+						ev.Error = tserr.Error()
+					} else {
+						ev.TimeSeriesPoints = tsRes.Points
+						if ev.Unit == "" && tsRes.Unit != "" {
+							ev.Unit = tsRes.Unit
+						}
+						if len(tsRes.Points) > 0 {
+							minV, maxV, sumV := tsRes.Points[0].Value, tsRes.Points[0].Value, 0.0
+							for _, pt := range tsRes.Points {
+								if pt.Value < minV {
+									minV = pt.Value
+								}
+								if pt.Value > maxV {
+									maxV = pt.Value
+								}
+								sumV += pt.Value
+							}
+							ev.TimeSeriesStats = &EvaluatedTimeSeriesStats{
+								Count:  len(tsRes.Points),
+								Min:    minV,
+								Max:    maxV,
+								Avg:    sumV / float64(len(tsRes.Points)),
+								Latest: tsRes.Points[len(tsRes.Points)-1].Value,
+							}
+						}
+						ev.MarkingsSeen = sortedKeys(secMark)
+					}
+				}
+			}
+
+		case "spatial_map":
+			lim := sec.Limit
+			if lim <= 0 {
+				lim = 100
+			}
+			var page *Page
+			var serr error
+			if secObjSet != nil {
+				osAst := *secObjSet
+				if secWhere != nil {
+					osAst = objstore.ObjectSetDef{Filter: &objstore.FilterObjectSet{From: osAst, Where: secWhere}}
+				}
+				page, serr = s.ObjectSetSearch(ctx, c, ObjectSetSearchRequest{
+					ObjectSet: osAst,
+					PageSize:  lim,
+				})
+			} else {
+				page, serr = s.Search(ctx, c, sec.ObjectType, SearchRequest{
+					Where:    secWhere,
+					PageSize: lim,
+				})
+			}
+			if serr != nil {
+				ev.Error = serr.Error()
+			} else {
+				ot := ont.ObjectTypes[sec.ObjectType]
+				geoProp := strings.TrimSpace(sec.GeoProperty)
+				if geoProp == "" && ot != nil {
+					for _, pn := range ot.PropertyOrder {
+						if pr := ot.Properties[pn]; pr != nil && (pr.Type.Base == spec.TGeoPoint || pr.Type.Base == spec.TGeoShape) {
+							geoProp = pn
+							break
+						}
+					}
+				}
+				titleProp := ""
+				if ot != nil {
+					titleProp = ot.TitleProperty
+				}
+				secRed := map[string]struct{}{}
+				secMark := map[string]struct{}{}
+				features := make([]EvaluatedSpatialFeature, 0, len(page.Data))
+				for _, row := range page.Data {
+					if len(samplePKs) < audit.MaxSamplePKs && row.PK != "" {
+						samplePKs = append(samplePKs, sec.ObjectType+":"+row.PK)
+					}
+					for _, rf := range row.Redacted {
+						if rf != "" {
+							secRed[rf] = struct{}{}
+							redAll[sec.ObjectType+"."+rf] = struct{}{}
+						}
+					}
+					for _, mk := range row.Markings {
+						if mk != "" {
+							secMark[mk] = struct{}{}
+							markAll[mk] = struct{}{}
+						}
+					}
+					if geoProp == "" {
+						continue
+					}
+					if _, blocked := secRed[geoProp]; blocked {
+						continue
+					}
+					if lat, lon, gtype, ok := extractSpatialCoords(row.Properties[geoProp]); ok {
+						ttl := row.PK
+						if titleProp != "" {
+							if tv, ok := row.Properties[titleProp]; ok && tv != nil && fmt.Sprint(tv) != "" {
+								ttl = fmt.Sprint(tv)
+							}
+						}
+						features = append(features, EvaluatedSpatialFeature{
+							PK:      row.PK,
+							Title:   ttl,
+							Lat:     lat,
+							Lon:     lon,
+							GeoType: gtype,
+						})
+					}
+				}
+				ev.SpatialFeatures = features
+				ev.RowCount = len(features)
+				ev.RedactedColumns = sortedKeys(secRed)
+				ev.MarkingsSeen = sortedKeys(secMark)
+				out.TotalRows += len(features)
+			}
+
+		case "quiver_card":
+			boardID := strings.TrimSpace(sec.QuiverBoardID)
+			if boardID == "" {
+				ev.Error = "quiver_card section requires quiverBoardId"
+			} else {
+				board, berr := s.GetQuiverBoard(ctx, c, boardID)
+				if berr != nil {
+					ev.Error = berr.Error()
+				} else if len(board.Cards) == 0 {
+					ev.Error = fmt.Sprintf("quiver board %q contains no cards", boardID)
+				} else {
+					var targetCard map[string]any
+					wantCardID := strings.TrimSpace(sec.QuiverCardID)
+					if wantCardID == "" {
+						targetCard = board.Cards[0]
+					} else {
+						for _, cd := range board.Cards {
+							if idStr, _ := cd["id"].(string); idStr == wantCardID {
+								targetCard = cd
+								break
+							}
+						}
+					}
+					if targetCard == nil {
+						ev.Error = fmt.Sprintf("card %q not found on quiver board %q", wantCardID, boardID)
+					} else {
+						cardID, _ := targetCard["id"].(string)
+						cardTitle, _ := targetCard["title"].(string)
+						cardKind, _ := targetCard["kind"].(string)
+						if cardKind == "" {
+							cardKind, _ = targetCard["cardKind"].(string)
+						}
+						cardOT, _ := targetCard["objectType"].(string)
+						if cardOT == "" {
+							cardOT = sec.ObjectType
+						}
+						ev.ObjectType = cardOT
+						holdsType(cardOT)
+						op, _ := targetCard["metricOp"].(string)
+						if op == "" {
+							op, _ = targetCard["op"].(string)
+						}
+						if op == "" {
+							op = "count"
+						}
+						field, _ := targetCard["metricField"].(string)
+						if field == "" {
+							field, _ = targetCard["field"].(string)
+						}
+						groupBy, _ := targetCard["groupBy"].(string)
+						unit, _ := targetCard["unit"].(string)
+						if unit == "" {
+							unit = sec.Unit
+						}
+						qcs := &EvaluatedQuiverCardSummary{
+							BoardID:    board.ID,
+							BoardName:  board.Name,
+							CardID:     cardID,
+							CardTitle:  cardTitle,
+							CardKind:   cardKind,
+							ObjectType: cardOT,
+							Unit:       unit,
+						}
+						if cardOT != "" {
+							var cardWhere *objstore.Where
+							if rawW, ok := targetCard["where"]; ok && rawW != nil {
+								if wb, merr := json.Marshal(rawW); merr == nil {
+									var parsedW objstore.Where
+									if json.Unmarshal(wb, &parsedW) == nil {
+										cardWhere = interpolateReportWhere(&parsedW, resolved, redAll)
+									}
+								}
+							}
+							aggReq := AggregateRequest{
+								Where:   mergeWhereAnd(cardWhere, secWhere),
+								Metrics: []objstore.Metric{{Op: op, Field: field, Name: "val"}},
+								Limit:   12,
+							}
+							if groupBy != "" {
+								aggReq.GroupBy = []string{groupBy}
+							}
+							aggRes, aerr := s.Aggregate(ctx, c, cardOT, aggReq)
+							if aerr != nil {
+								ev.Error = aerr.Error()
+							} else if groupBy == "" {
+								var v float64
+								if len(aggRes.Groups) > 0 {
+									v = metricFloat(aggRes.Groups[0].Metrics["val"])
+								}
+								qcs.MetricValue = &v
+								ev.MetricValue = &v
+							} else {
+								buckets := make([]EvaluatedReportBucket, 0, len(aggRes.Groups))
+								for _, g := range aggRes.Groups {
+									key := "(empty)"
+									if kv, ok := g.Group[groupBy]; ok && kv != nil {
+										key = fmt.Sprint(kv)
+									}
+									buckets = append(buckets, EvaluatedReportBucket{
+										Key:   key,
+										Value: metricFloat(g.Metrics["val"]),
+									})
+								}
+								sort.Slice(buckets, func(i, j int) bool { return buckets[i].Value > buckets[j].Value })
+								qcs.Buckets = buckets
+								ev.Buckets = buckets
+							}
+						}
+						ev.QuiverCard = qcs
+						if ev.Unit == "" {
+							ev.Unit = unit
+						}
+					}
+				}
+			}
+
+		case "scenario_summary":
+			scID := strings.TrimSpace(interpolateReportString(sec.ScenarioID, resolved, redAll))
+			if pName := strings.TrimSpace(sec.ScenarioParam); pName != "" {
+				if rp, ok := resolved[pName]; ok && !rp.NotGiven && rp.Raw != nil {
+					scID = strings.TrimSpace(fmt.Sprint(rp.Raw))
+				}
+			}
+			if scID == "" {
+				scID = scenarioID
+			}
+			if scID == "" {
+				ev.Error = "scenario_summary section requires scenarioId, scenarioParam, or active X-Onto-Scenario"
+			} else if s.Scenarios == nil {
+				ev.Error = "scenarios are not configured on this service"
+			} else if _, werr := s.WithScenario(ctx, ont.APIName, scID, c); werr != nil {
+				ev.Error = werr.Error()
+			} else if scRec, serr := s.Scenarios.GetScenario(ctx, ont.APIName, scID); serr != nil {
+				ev.Error = serr.Error()
+			} else {
+				summary := &EvaluatedScenarioSummary{
+					ScenarioID: scRec.Meta.ScenarioID,
+					Title:      scRec.Meta.Name,
+					Status:     scRec.Meta.Status,
+					TypeCounts: map[string]int{},
+				}
+				secMark := map[string]struct{}{}
+				if scRec.Overlay != nil {
+					types := make([]string, 0, len(scRec.Overlay.Objects))
+					for typ := range scRec.Overlay.Objects {
+						types = append(types, typ)
+					}
+					sort.Strings(types)
+					for _, typ := range types {
+						ot := ont.ObjectTypes[typ]
+						if ot == nil {
+							continue
+						}
+						vis := s.visibilityFor(ctx, c, ot)
+						items := scRec.Overlay.Objects[typ]
+						pks := make([]string, 0, len(items))
+						for pk := range items {
+							pks = append(pks, pk)
+						}
+						sort.Strings(pks)
+						for _, pk := range pks {
+							item := items[pk]
+							okVis, verr := s.scenarioItemVisible(ctx, c, ot, pk, item, vis)
+							if verr != nil || !okVis {
+								continue
+							}
+							holdsType(typ)
+							for _, mk := range item.Markings {
+								if mk != "" {
+									secMark[mk] = struct{}{}
+									markAll[mk] = struct{}{}
+								}
+							}
+							if len(samplePKs) < audit.MaxSamplePKs {
+								samplePKs = append(samplePKs, typ+":"+pk)
+							}
+							summary.TypeCounts[typ]++
+							opLabel := "MODIFY"
+							switch item.Op {
+							case objstore.OpCreate:
+								summary.CreatedCount++
+								opLabel = "CREATE"
+							case objstore.OpDelete:
+								summary.DeletedCount++
+								opLabel = "DELETE"
+							default:
+								summary.ModifiedCount++
+							}
+							if len(summary.SampleChanges) < 20 {
+								changed := make([]string, 0, len(item.PropsDelta))
+								for k := range item.PropsDelta {
+									changed = append(changed, k)
+								}
+								if len(changed) == 0 && item.Op == objstore.OpCreate {
+									for k := range item.FullProps {
+										changed = append(changed, k)
+									}
+								}
+								sort.Strings(changed)
+								summary.SampleChanges = append(summary.SampleChanges, EvaluatedScenarioChange{
+									ObjectType:    typ,
+									PK:            pk,
+									Op:            opLabel,
+									ChangedFields: changed,
+								})
+							}
+						}
+					}
+				}
+				ev.ScenarioSummary = summary
+				ev.RowCount = summary.CreatedCount + summary.ModifiedCount + summary.DeletedCount
+				ev.MarkingsSeen = sortedKeys(secMark)
+				out.TotalRows += ev.RowCount
+			}
 		}
 		out.Sections = append(out.Sections, ev)
 	}
@@ -1784,4 +2227,96 @@ func (s *Service) evaluateLiveReport(ctx context.Context, c Caller, id string, p
 	}
 	out.SamplePKs = samplePKs
 	return out, nil
+}
+
+func extractSpatialCoords(v any) (lat, lon float64, geoType string, ok bool) {
+	if v == nil {
+		return 0, 0, "", false
+	}
+	toFloat := func(x any) (float64, bool) {
+		switch n := x.(type) {
+		case float64:
+			return n, true
+		case float32:
+			return float64(n), true
+		case int:
+			return float64(n), true
+		case int64:
+			return float64(n), true
+		case json.Number:
+			f, err := n.Float64()
+			return f, err == nil
+		}
+		return 0, false
+	}
+	m, isMap := v.(map[string]any)
+	if !isMap {
+		return 0, 0, "", false
+	}
+	if lv, ok1 := toFloat(m["lat"]); ok1 {
+		if lnv, ok2 := toFloat(m["lon"]); ok2 {
+			return lv, lnv, "Point", true
+		}
+		if lnv, ok2 := toFloat(m["lng"]); ok2 {
+			return lv, lnv, "Point", true
+		}
+	}
+	if lv, ok1 := toFloat(m["latitude"]); ok1 {
+		if lnv, ok2 := toFloat(m["longitude"]); ok2 {
+			return lv, lnv, "Point", true
+		}
+	}
+	gtype, _ := m["type"].(string)
+	coords := m["coordinates"]
+	switch strings.ToLower(strings.TrimSpace(gtype)) {
+	case "point":
+		if arr, ok := coords.([]any); ok && len(arr) >= 2 {
+			if lnv, ok1 := toFloat(arr[0]); ok1 {
+				if lv, ok2 := toFloat(arr[1]); ok2 {
+					return lv, lnv, "Point", true
+				}
+			}
+		}
+	case "linestring", "multipoint":
+		if arr, ok := coords.([]any); ok && len(arr) > 0 {
+			var sumLat, sumLon float64
+			cnt := 0
+			for _, pt := range arr {
+				if pair, ok := pt.([]any); ok && len(pair) >= 2 {
+					if lnv, ok1 := toFloat(pair[0]); ok1 {
+						if lv, ok2 := toFloat(pair[1]); ok2 {
+							sumLon += lnv
+							sumLat += lv
+							cnt++
+						}
+					}
+				}
+			}
+			if cnt > 0 {
+				return sumLat / float64(cnt), sumLon / float64(cnt), gtype, true
+			}
+		}
+	case "polygon":
+		if rings, ok := coords.([]any); ok && len(rings) > 0 {
+			if ring, ok := rings[0].([]any); ok && len(ring) > 0 {
+				var sumLat, sumLon float64
+				cnt := 0
+				for _, pt := range ring {
+					if pair, ok := pt.([]any); ok && len(pair) >= 2 {
+						if lnv, ok1 := toFloat(pair[0]); ok1 {
+							if lv, ok2 := toFloat(pair[1]); ok2 {
+								sumLon += lnv
+								sumLat += lv
+								cnt++
+							}
+						}
+					}
+				}
+				if cnt > 0 {
+					return sumLat / float64(cnt), sumLon / float64(cnt), "Polygon", true
+				}
+			}
+		}
+	}
+	return 0, 0, "", false
 }

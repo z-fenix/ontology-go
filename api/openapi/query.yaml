@@ -5145,7 +5145,7 @@ paths:
           description: List of live reports.
     post:
       operationId: createLiveReport
-      summary: Create a persisted ontology-bound live report
+      summary: Create a persisted ontology-bound live report (supports markdown, kpi, aggregation, chart, table, graph_summary, process_summary, timeseries, spatial_map, quiver_card, and scenario_summary sections)
       tags:
       - reports
       responses:

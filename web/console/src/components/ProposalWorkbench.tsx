@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Eye,
   GitBranch,
   GitMerge,
   GitPullRequest,
@@ -23,6 +24,7 @@ import {
   getProposalDetail,
   listProposals,
   mergeProposal,
+  previewOntologyMigrations,
   promoteProposalIceberg,
   resolveProposalComment,
   reviewProposal,
@@ -53,6 +55,8 @@ import type {
   ChangeProposal,
   CommentAnchorKind,
   MergeConflict,
+  MigrationPreviewResult,
+  PersistedAssetBreakage,
   ProposalCheck,
   ProposalDetail,
   ReviewDecision,
@@ -187,6 +191,17 @@ function formatCheckSummary(ck: ProposalCheck, t: TFunction): string {
       }
       return t("governance.checkSummary.functionTestsPass", { passed, total, mode });
     }
+    case "persisted_asset_compatibility": {
+      const mode = String(details.mode ?? "WARN").toUpperCase();
+      if (mode === "OFF") return t("governance.checkSummary.persistedAssetOff");
+      const brokenCount = Number(details.brokenCount ?? 0);
+      if (brokenCount === 0 || ck.status === "PASS") {
+        return t("governance.checkSummary.persistedAssetPass");
+      }
+      return ck.status === "FAIL"
+        ? t("governance.checkSummary.persistedAssetFail", { count: brokenCount })
+        : t("governance.checkSummary.persistedAssetWarn", { count: brokenCount });
+    }
     case "approvals": {
       const cr = Number(details.changeRequests ?? 0);
       if (cr > 0) return t("governance.checkSummary.approvalsChangesRequested", { count: cr });
@@ -243,6 +258,7 @@ export function ProposalWorkbench({
   const [breakingAckChecked, setBreakingAckChecked] = useState(false);
   const [breakingJustification, setBreakingJustification] = useState("");
   const [partialWarnings, setPartialWarnings] = useState<string[]>([]);
+  const [migrationPreview, setMigrationPreview] = useState<MigrationPreviewResult | null>(null);
 
   // Conflict resolver modal
   const [conflictState, setConflictState] = useState<{
@@ -292,6 +308,7 @@ export function ProposalWorkbench({
 
   useEffect(() => {
     setPartialWarnings([]);
+    setMigrationPreview(null);
     void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
@@ -547,6 +564,23 @@ export function ProposalWorkbench({
     }
   };
 
+  const handlePreviewMigrations = async () => {
+    if (!detail) return;
+    setBusyAction("preview-migrations");
+    try {
+      const res = await previewOntologyMigrations(session, {
+        proposalId: detail.proposal.id,
+        branch: detail.proposal.sourceBranch,
+        sampleLimit: 20,
+      });
+      setMigrationPreview(res);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const isTerminal = detail?.proposal.status === "MERGED" || detail?.proposal.status === "CLOSED";
 
   return (
@@ -747,6 +781,15 @@ export function ProposalWorkbench({
                       )}
                       <Button
                         size="xs"
+                        icon={<Eye size={12} />}
+                        loading={busyAction === "preview-migrations"}
+                        onClick={() => void handlePreviewMigrations()}
+                        data-testid="proposal-preview-migrations-btn"
+                      >
+                        {t("governance.proposalPreviewMigrationsBtn")}
+                      </Button>
+                      <Button
+                        size="xs"
                         variant="success"
                         icon={<GitMerge size={12} />}
                         loading={busyAction === "merge"}
@@ -829,6 +872,107 @@ export function ProposalWorkbench({
                     ))}
                   </div>
                 </div>
+
+                {/* Gate 10: Broken Persisted Tenant Assets Breakdown */}
+                {(() => {
+                  const gate10 = detail.checks.find((c) => c.name === "persisted_asset_compatibility");
+                  const broken = (gate10?.details?.brokenAssets as PersistedAssetBreakage[] | undefined) ?? [];
+                  if (broken.length === 0) return null;
+                  return (
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2"
+                      style={{ borderColor: "var(--danger-border, var(--border-subtle))", background: "var(--bg-surface-muted)" }}
+                      data-testid="proposal-persisted-asset-impact-panel"
+                    >
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                        <AlertTriangle size={13} style={{ color: "var(--danger, var(--accent))" }} />
+                        {t("governance.persistedAssetImpactTitle", { count: broken.length })}
+                      </div>
+                      <ul className="m-0 pl-4 list-disc text-[11.5px] flex flex-col gap-1" style={{ color: "var(--text-secondary)" }}>
+                        {broken.map((item, idx) => (
+                          <li key={`${item.assetKind}-${item.assetId}-${idx}`} className="font-mono-num">
+                            <Badge tone="red" className="mr-1.5 text-[10px]">{item.assetKind}</Badge>
+                            <strong>{item.assetName || item.assetId}</strong> ({item.reference}) — {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
+
+                {/* Zero-Side-Effect Migration Sample Preview (SAVEPOINT rollback) */}
+                {migrationPreview && (
+                  <div
+                    className="rounded-lg border p-3 flex flex-col gap-2.5"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                    data-testid="migration-preview-panel"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold">{t("governance.proposalMigrationPreviewTitle")}</span>
+                      <Badge tone="green">{t("governance.proposalMigrationZeroEffectBadge")}</Badge>
+                    </div>
+                    {migrationPreview.steps.length === 0 ? (
+                      <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        {t("governance.proposalMigrationPreviewEmpty")}
+                      </div>
+                    ) : (
+                      migrationPreview.steps.map((step) => (
+                        <div
+                          key={step.key}
+                          className="rounded-md border p-2.5 flex flex-col gap-2"
+                          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                            <span className="font-mono-num font-semibold">
+                              [{step.type}] {step.objectType}{step.property ? `.${step.property}` : step.from ? `.${step.from} -> ${step.to}` : ""}
+                            </span>
+                            <Badge tone={step.errorRows > 0 ? "red" : "blue"} mono>
+                              {t("governance.proposalMigrationSummary", {
+                                sampled: step.sampledRows,
+                                changed: step.changedRows,
+                                errors: step.errorRows,
+                              })}
+                            </Badge>
+                          </div>
+                          {step.skipped ? (
+                            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                              {step.skipReason}
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-[11.5px] border-collapse" data-testid="migration-preview-table">
+                                <thead>
+                                  <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                                    <th className="text-left py-1 px-2">{t("governance.proposalMigrationColPk")}</th>
+                                    <th className="text-left py-1 px-2">{t("governance.proposalMigrationColBefore")}</th>
+                                    <th className="text-left py-1 px-2">{t("governance.proposalMigrationColAfter")}</th>
+                                    <th className="text-left py-1 px-2">{t("governance.proposalMigrationColStatus")}</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {step.samples.map((row, rIdx) => (
+                                    <tr key={`${row.pk}-${rIdx}`} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                                      <td className="py-1 px-2 font-mono-num">{row.pk}</td>
+                                      <td className="py-1 px-2 font-mono-num">{row.before === undefined || row.before === null ? "null" : String(row.before)}</td>
+                                      <td className="py-1 px-2 font-mono-num">{row.after === undefined || row.after === null ? "null" : String(row.after)}</td>
+                                      <td className="py-1 px-2">
+                                        {row.error ? (
+                                          <Badge tone="red">{row.error}</Badge>
+                                        ) : (
+                                          <Badge tone="green">OK</Badge>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
 
                 {/* Gate 5: Impacted OSDK Consumer Applications Drilldown */}
                 {(() => {

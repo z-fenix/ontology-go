@@ -67,6 +67,7 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "action_panel", zh: "受控动作面板 (action_panel)", en: "Action Panel (action_panel)" },
   { value: "aip_agent", zh: "嵌入式 AIP 智能体 (aip_agent)", en: "Embedded AIP Agent (aip_agent)" },
   { value: "scenario_bar", zh: "沙箱切换条 (scenario_bar)", en: "Scenario Bar (scenario_bar)" },
+  { value: "scenario_matrix", zh: "多情景决策矩阵 (scenario_matrix)", en: "Scenario Decision Matrix (scenario_matrix)" },
   { value: "map", zh: "空间态势地图 (map)", en: "Geo Map (map)" },
   { value: "spatial_map", zh: "多图层空间态势地图 (spatial_map)", en: "Multi-Layer Spatial Map (spatial_map)" },
   { value: "operational_queue", zh: "运营 SLA 分诊队列 (operational_queue)", en: "Operational SLA Queue (operational_queue)" },
@@ -257,6 +258,7 @@ export function VisualWorkshopBuilder({
       colSpan:
         kind === "filter_bar" ||
         kind === "scenario_bar" ||
+        kind === "scenario_matrix" ||
         kind === "kanban_board" ||
         kind === "gantt_timeline" ||
         kind === "button_group" ||
@@ -268,7 +270,7 @@ export function VisualWorkshopBuilder({
       inputVariable:
         kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview" || kind === "object_diff"
           ? firstSelVar || firstSetVar
-          : kind === "button_group" || kind === "markdown_card" || kind === "aip_agent" || kind === "quiver_card" || kind === "embedded_module"
+          : kind === "button_group" || kind === "markdown_card" || kind === "aip_agent" || kind === "quiver_card" || kind === "embedded_module" || kind === "scenario_matrix"
             ? undefined
             : firstSetVar,
       markdownTemplate:
@@ -1939,6 +1941,169 @@ export function VisualWorkshopBuilder({
                     </div>
                   );
                 })()}
+
+                {activeWidget.kind === "scenario_matrix" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-scenario-matrix">
+                    <div>
+                      <FieldLabel required>objectSetVariable</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.scenarioMatrix?.objectSetVariable || ""}
+                        disabled={readOnly}
+                        onChange={(e) =>
+                          updateWidget(safeIdx, {
+                            scenarioMatrix: {
+                              metrics: activeWidget.scenarioMatrix?.metrics ?? [{ id: "totalCount", label: "Count", op: "count", direction: "maximize", weight: 1 }],
+                              ...(activeWidget.scenarioMatrix ?? {}),
+                              objectSetVariable: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        <option value="">--</option>
+                        {(app.variables ?? [])
+                          .filter((v) => v.kind === "objectSet")
+                          .map((v) => (
+                            <option key={v.name} value={v.name}>
+                              {v.name} ({v.objectType || `@${v.interfaceType}`})
+                            </option>
+                          ))}
+                      </Select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>maxScenarios (2..6)</FieldLabel>
+                        <Input
+                          type="number"
+                          min={2}
+                          max={6}
+                          disabled={readOnly}
+                          value={activeWidget.scenarioMatrix?.maxScenarios ?? 4}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              scenarioMatrix: {
+                                metrics: activeWidget.scenarioMatrix?.metrics ?? [{ id: "totalCount", label: "Count", op: "count", direction: "maximize", weight: 1 }],
+                                ...(activeWidget.scenarioMatrix ?? {}),
+                                maxScenarios: Math.max(2, Math.min(6, Number(e.target.value) || 4)),
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-[12px] pt-5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={readOnly}
+                          checked={Boolean(activeWidget.scenarioMatrix?.allowSubmitBest)}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              scenarioMatrix: {
+                                metrics: activeWidget.scenarioMatrix?.metrics ?? [{ id: "totalCount", label: "Count", op: "count", direction: "maximize", weight: 1 }],
+                                ...(activeWidget.scenarioMatrix ?? {}),
+                                allowSubmitBest: e.target.checked,
+                              },
+                            })
+                          }
+                        />
+                        <span>allowSubmitBest</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "custom" && (
+                  <div className="flex flex-col gap-2" data-testid="inspector-custom-iframe">
+                    <div>
+                      <FieldLabel>customIframe.iframeUrl</FieldLabel>
+                      <Input
+                        value={activeWidget.customIframe?.iframeUrl || ""}
+                        disabled={readOnly}
+                        placeholder="https://plugins.internal.example/widget"
+                        onChange={(e) =>
+                          updateWidget(safeIdx, {
+                            customIframe: e.target.value.trim()
+                              ? {
+                                  ...(activeWidget.customIframe ?? { iframeUrl: "" }),
+                                  iframeUrl: e.target.value,
+                                }
+                              : undefined,
+                          })
+                        }
+                      />
+                    </div>
+                    {activeWidget.customIframe && (
+                      <>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <FieldLabel>height (px)</FieldLabel>
+                            <Input
+                              type="number"
+                              min={120}
+                              max={2400}
+                              disabled={readOnly}
+                              value={activeWidget.customIframe.height ?? 360}
+                              onChange={(e) =>
+                                updateWidget(safeIdx, {
+                                  customIframe: {
+                                    ...activeWidget.customIframe!,
+                                    height: Number(e.target.value) || 360,
+                                  },
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>allowedActions (CSV)</FieldLabel>
+                            <Input
+                              disabled={readOnly}
+                              value={(activeWidget.customIframe.allowedActions ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateWidget(safeIdx, {
+                                  customIframe: {
+                                    ...activeWidget.customIframe!,
+                                    allowedActions: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                  },
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <FieldLabel>inputVariables (CSV)</FieldLabel>
+                            <Input
+                              disabled={readOnly}
+                              value={(activeWidget.customIframe.inputVariables ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateWidget(safeIdx, {
+                                  customIframe: {
+                                    ...activeWidget.customIframe!,
+                                    inputVariables: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                  },
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>writableVariables (CSV)</FieldLabel>
+                            <Input
+                              disabled={readOnly}
+                              value={(activeWidget.customIframe.writableVariables ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateWidget(safeIdx, {
+                                  customIframe: {
+                                    ...activeWidget.customIframe!,
+                                    writableVariables: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                  },
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {activeWidget.kind === "pivot_table" && (
                   <div className="flex flex-col gap-2" data-testid="inspector-pivot-table">
