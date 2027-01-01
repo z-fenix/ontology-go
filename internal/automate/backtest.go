@@ -513,12 +513,18 @@ func SimulateBacktestEventsWithOptions(
 		condExpr = at.Trigger.ObjectSet.Condition
 	case at.Trigger.Schedule != nil:
 		triggerKind = "SCHEDULE"
+		if at.Trigger.Schedule.ObjectSet != nil {
+			triggerMode = at.Trigger.Schedule.ExecutionMode
+		}
 	case at.Trigger.TimeSeries != nil:
 		triggerKind = "TIME_SERIES"
 	case at.Trigger.Geofence != nil:
 		triggerKind = "GEOFENCE"
 		triggerMode = strings.ToUpper(strings.TrimSpace(at.Trigger.Geofence.Transition))
 		condExpr = at.Trigger.Geofence.Condition
+	case at.Trigger.PlatformEvent != nil:
+		triggerKind = "PLATFORM_EVENT"
+		triggerMode = strings.Join(at.Trigger.PlatformEvent.Kinds, ",")
 	}
 
 	res := &BacktestResult{

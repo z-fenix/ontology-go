@@ -81,6 +81,7 @@ func javaClassName(apiName string) string {
 		"FunctionResult", "QueryFunction",
 		"PropertyProvenance", "ObjectProvenanceResponse",
 		"ContextCitation", "ContextResult",
+		"CloudEventEnvelope", "EventSubscriptionPullResponse", "EventSubscriptionConsumerCursor", "EventSubscriptionsApi",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
 		"Transport", "Conv", "ObjectSet", "InterfaceSet", "Action", "ObjectSets", "Interfaces", "Functions", "Actions", "Client",
 		"Map", "List", "String", "Object", "Optional", "Long", "Double", "Boolean":
@@ -953,6 +954,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final EntityResolutionApi entityResolution;
         public final GraphApi graph;
         public final ReportsApi reports;
+        public final EventSubscriptionsApi eventSubscriptions;
 `)
 	if withMedia {
 		b.WriteString("        public final MediaSetsApi mediaSets;\n        public final MediaSetsApi media;\n")
@@ -982,6 +984,7 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.entityResolution = new EntityResolutionApi(t);
             this.graph = new GraphApi(t);
             this.reports = new ReportsApi(t);
+            this.eventSubscriptions = new EventSubscriptionsApi(t);
 `)
 	if withMedia {
 		b.WriteString("            this.mediaSets = new MediaSetsApi(t);\n            this.media = this.mediaSets;\n")

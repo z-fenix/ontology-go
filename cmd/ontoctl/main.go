@@ -56,6 +56,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newBranchCmd(stdout, stderr),
 		newProposalCmd(stdout, stderr),
 		newFnCmd(stdout, stderr),
+		newComputeCmd(stdout, stderr),
 		newRuntimeCmd(stdout, stderr),
 		newFGACmd(stdout, stderr),
 		newSDKCmd(stdout, stderr),

@@ -101,6 +101,10 @@ var organizationSeed = []string{
 	`INSERT INTO iam.principal_marking (org_id, marking_id, subject_type, subject_id) VALUES ($1, $1 || '-mark', 'user', $1 || '-user')`,
 	`INSERT INTO iam.marking_declassify_grant (id, org_id, marking_id, subject_type, subject_id, granted_by) VALUES ($1 || '-decl', $1, $1 || '-mark', 'user', $1 || '-user', 'alice')`,
 	`INSERT INTO iam.session (org_id, id, user_id, expires_at) VALUES ($1, $1 || '-session', $1 || '-user', now() + interval '1 hour')`,
+	`INSERT INTO oms.compute_module (id, org_id, ontology, module_name, driver, external_url, principal_id, status) VALUES ($1 || '-cmod', $1, 'probe', 'solver', 'EXTERNAL', 'http://127.0.0.1:9999', 'svc_probe', 'STOPPED')`,
+	`INSERT INTO oms.compute_module_replica (id, org_id, module_id, ontology, module_name, replica_index, endpoint, status) VALUES ($1 || '-crep', $1, $1 || '-cmod', 'probe', 'solver', 0, 'http://127.0.0.1:9999', 'STOPPED')`,
+	`INSERT INTO eventsub.consumer_cursor (org_id, ontology, subscription_name, consumer_group, last_outbox_id, acked_by) VALUES ($1, 'probe', 'sub_stream', 'cg_main', 10, 'alice')`,
+	`INSERT INTO automate.schedule_object_run (org_id, ontology, automation, scheduled_at, object_type, object_pk, execution_mode, status) VALUES ($1, 'probe', 'sweep_auto', now(), 'WorkOrder', 'WO-1', 'FOR_EACH_OBJECT', 'SUCCEEDED')`,
 
 	// records that must be kept
 	`INSERT INTO iam.audit_log (org_id, action) VALUES ($1, 'user.create')`,
@@ -178,7 +182,7 @@ func (e erasureEnv) organization(name string) string {
 		e.exec(`DELETE FROM oms.ontology_version_file WHERE org_id = $1`, org)
 		for _, table := range []string{"obj_history.object_snapshot", "obj_history.link_snapshot", "obj_vector.object_embedding",
 			"edits.object_merge_ledger", "edits.attachment", "edits.workshop_action_cart", "edits.scenario", "edits.outbox", "edits.object_writeback_status", "media.s3_watch_cursor", "media.media_set", "mcp.resource_subscription", "oms.tenant_secret",
-			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "pipeline.run_output", "pipeline.definition",
+			"oms.ontology_version", "oms.branch", "oms.migration_backfill_job", "oms.applied_migration", "oms.ontology", "oms.project", "oms.compute_module_replica", "oms.compute_module", "eventsub.consumer_cursor", "automate.schedule_object_run", "pipeline.run_output", "pipeline.definition",
 			"agent.session", "agent.execution_trace", "query.saved_object_set", "query.live_report", "indexer.file_reconcile_stage", "indexer.sync_quarantine", "ops.health_circuit_override",
 			"edits.approval_delegation", "edits.object_edit", "edits.side_effect_run", "edits.action_run", "edits.approval_request",
 			"oms.studio_audit", "oms.function_host_audit", "agent.security_event", "iam.security_change_request", "iam.jit_elevation", "agent.usage_ledger",
@@ -285,7 +289,7 @@ func TestIntegrationOffboardingErasesEveryTable(t *testing.T) {
 				t.Errorf("of the other organization:\n%v, want\n%v", got, others)
 			}
 			for category, want := range map[string]int64{"objects": 2, "objectHistory": 2, "entityMerges": 2, "auditSinks": 2,
-				"secrets": 1, "projects": 3, "actionRuns": 4, "automations": 2, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
+				"secrets": 1, "projects": 3, "actionRuns": 4, "automations": 3, "approvals": 3, "users": 1, "roleAssignments": 2, "notifications": 0} {
 				if got, ok := receipt.ErasedSummary[category]; !ok || got != want {
 					t.Errorf("receipt: %s = %d (%v), want %d", category, got, ok, want)
 				}

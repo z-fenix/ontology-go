@@ -1,6 +1,7 @@
 package fnhost
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -223,8 +224,12 @@ func (d *DockerDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployOutco
 	}
 
 	for i := 0; i < replicas; i++ {
-		cname := sanitizeContainerName(fmt.Sprintf("ont-fn-%s-%s-%s-%s-r%d",
-			spec.OrgID, spec.Ontology, spec.RuntimeName, spec.Version, i+1))
+		prefix := "ont-fn"
+		if spec.IsComputeModule {
+			prefix = "ont-cm"
+		}
+		cname := sanitizeContainerName(fmt.Sprintf("%s-%s-%s-%s-%s-r%d",
+			prefix, spec.OrgID, spec.Ontology, spec.RuntimeName, spec.Version, i+1))
 		// Remove any stale container carrying the same deterministic name before creating.
 		_ = d.cli.ContainerRemove(ctx, cname, container.RemoveOptions{Force: true})
 
@@ -246,14 +251,18 @@ func (d *DockerDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployOutco
 			},
 		}
 
+		tmpfs := map[string]string{
+			"/tmp": "rw,noexec,nosuid,size=64m",
+		}
+		if spec.IsComputeModule || spec.TokenFileContent != "" {
+			tmpfs[ComputeTokenMountDir] = "rw,noexec,nosuid,size=1m"
+		}
 		hostCfg := &container.HostConfig{
 			ReadonlyRootfs: true,
 			CapDrop:        []string{"ALL"},
 			SecurityOpt:    []string{"no-new-privileges:true"},
-			Tmpfs: map[string]string{
-				"/tmp": "rw,noexec,nosuid,size=64m",
-			},
-			RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
+			Tmpfs:          tmpfs,
+			RestartPolicy:  container.RestartPolicy{Name: container.RestartPolicyUnlessStopped},
 			Resources: container.Resources{
 				NanoCPUs:  int64(cpuMillicores) * 1_000_000,
 				Memory:    int64(memoryMB) * 1024 * 1024,
@@ -286,6 +295,13 @@ func (d *DockerDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployOutco
 		if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 			cleanupOnErr()
 			return DeployOutcome{}, fmt.Errorf("start container %s: %w", cname, err)
+		}
+
+		if spec.TokenFileContent != "" {
+			if err := d.writeTokenFile(ctx, created.ID, spec.TokenFileContent); err != nil {
+				cleanupOnErr()
+				return DeployOutcome{}, fmt.Errorf("write compute token file to %s: %w", cname, err)
+			}
 		}
 
 		if d.cfg.PublishLoopback {
@@ -500,6 +516,10 @@ func buildContainerEnv(spec DeploySpec, port int) []string {
 	if spec.BearerToken != "" {
 		env["ONTO_FUNCTION_RUNTIME_TOKEN"] = spec.BearerToken
 	}
+	if spec.IsComputeModule || spec.TokenFileContent != "" {
+		env["ONTO_COMPUTE_TOKEN_FILE"] = ComputeTokenMountPath
+		env["ONTO_TOKEN_FILE"] = ComputeTokenMountPath
+	}
 	if spec.MaxConcurrency > 0 {
 		env["ONTO_RUNTIME_MAX_CONCURRENCY"] = strconv.Itoa(spec.MaxConcurrency)
 	}
@@ -550,9 +570,61 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+// UpdateTokenFile atomically refreshes /var/run/ontology/token inside each running container.
+func (d *DockerDriver) UpdateTokenFile(ctx context.Context, containerIDs []string, token string) error {
+	var errs []string
+	for _, cid := range containerIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if err := d.writeTokenFile(ctx, cid, token); err != nil {
+			errs = append(errs, fmt.Sprintf("update token %s: %v", shortCID(cid), err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func (d *DockerDriver) writeTokenFile(ctx context.Context, containerID, token string) error {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	data := []byte(token)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "token",
+		Mode: 0o444,
+		Size: int64(len(data)),
+	}); err != nil {
+		return err
+	}
+	if _, err := tw.Write(data); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return d.cli.CopyToContainer(ctx, containerID, ComputeTokenMountDir, bytes.NewReader(buf.Bytes()), container.CopyToContainerOptions{
+		AllowOverwriteDirWithFile: true,
+	})
+}
+
 // probeEndpointHealth performs an HTTP GET <endpoint>/healthz check.
 func probeEndpointHealth(ctx context.Context, client *http.Client, endpoint string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+"/healthz", nil)
+	return probeEndpointPath(ctx, client, endpoint, "/healthz")
+}
+
+// probeEndpointPath performs an HTTP GET <endpoint><path> health check.
+func probeEndpointPath(ctx context.Context, client *http.Client, endpoint, path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = "/healthz"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+p, nil)
 	if err != nil {
 		return err
 	}
@@ -563,7 +635,7 @@ func probeEndpointHealth(ctx context.Context, client *http.Client, endpoint stri
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("healthz HTTP %d", resp.StatusCode)
+		return fmt.Errorf("health probe %s HTTP %d", p, resp.StatusCode)
 	}
 	return nil
 }

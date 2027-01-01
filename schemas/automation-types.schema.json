@@ -176,6 +176,48 @@
       },
       "timezone": {
        "type": "string"
+      },
+      "objectSet": {
+       "type": "object",
+       "additionalProperties": false,
+       "oneOf": [
+        { "required": ["objectType"] },
+        { "required": ["interfaceType"] },
+        { "required": ["savedObjectSetId"] }
+       ],
+       "properties": {
+        "objectType": {
+         "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "interfaceType": {
+         "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "savedObjectSetId": {
+         "type": "string",
+         "pattern": "^sos_[a-zA-Z0-9_-]{4,64}$"
+        },
+        "where": {
+         "type": "object",
+         "description": "Optional declarative where predicate evaluated when sweeping objectType."
+        },
+        "condition": {
+         "type": "string",
+         "description": "Optional CEL predicate evaluated on each candidate object."
+        }
+       }
+      },
+      "executionMode": {
+       "type": "string",
+       "enum": [
+        "ONCE",
+        "FOR_EACH_OBJECT",
+        "ATOMIC_BATCH"
+       ]
+      },
+      "maxObjectsPerRun": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000
       }
      }
     },
@@ -324,6 +366,55 @@
       },
       "includeInitialSync": {
        "type": "boolean"
+      }
+     }
+    },
+    "platformEvent": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kinds"
+     ],
+     "properties": {
+      "kinds": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "type": "string",
+        "enum": [
+         "DATA_HEALTH_VIOLATION",
+         "SCHEMA_DRIFT_DETECTED",
+         "PIPELINE_FAILED",
+         "QUARANTINE_SPIKE",
+         "FINOPS_BUDGET_THRESHOLD"
+        ]
+       }
+      },
+      "minSeverity": {
+       "type": "string",
+       "enum": [
+        "INFO",
+        "WARNING",
+        "WARN",
+        "CRITICAL",
+        "BREACH"
+       ]
+      },
+      "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "pipeline": {
+       "type": "string"
+      },
+      "quarantineThreshold": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 1000000
+      },
+      "condition": {
+       "type": "string",
+       "description": "Optional CEL predicate evaluated over the platform event context."
       }
      }
     }

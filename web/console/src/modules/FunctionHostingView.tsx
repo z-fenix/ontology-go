@@ -54,6 +54,7 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { translateApiError } from "../i18n/ontology";
+import { ComputeModulesPanel } from "./ComputeModulesPanel";
 import type {
   CompiledOntology,
   FunctionHostAuditEvent,
@@ -147,6 +148,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
   const [releases, setReleases] = useState<FunctionRelease[]>([]);
   const [auditEvents, setAuditEvents] = useState<FunctionHostAuditEvent[]>([]);
   const [detailTab, setDetailTab] = useState<DetailTab>("releases");
+  const [hostMode, setHostMode] = useState<"serverless" | "compute">("serverless");
 
   const [loadingList, setLoadingList] = useState<boolean>(false);
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
@@ -548,28 +550,47 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <Button
-            variant="default"
-            size="md"
-            icon={<RefreshCw size={13} />}
-            loading={loadingList || loadingDetail}
-            onClick={() => void loadList(selectedName)}
-            data-testid="fn-refresh-btn"
-          >
-            {t("functionHosting.btnRefresh")}
-          </Button>
-          <Button
-            variant="primary"
-            size="md"
-            icon={<Rocket size={13} />}
-            onClick={() => openDeployModal(selectedPkg?.runtimeName)}
-            data-testid="fn-deploy-btn"
-          >
-            {t("functionHosting.btnDeployRelease")}
-          </Button>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <div data-testid="fnhost-mode-switcher">
+            <SegmentedControl<"serverless" | "compute">
+              value={hostMode}
+              onChange={setHostMode}
+              options={[
+                { value: "serverless", label: t("functionHosting.tabServerless") },
+                { value: "compute", label: t("functionHosting.tabComputeModules") },
+              ]}
+            />
+          </div>
+          {hostMode === "serverless" && (
+            <>
+              <Button
+                variant="default"
+                size="md"
+                icon={<RefreshCw size={13} />}
+                loading={loadingList || loadingDetail}
+                onClick={() => void loadList(selectedName)}
+                data-testid="fn-refresh-btn"
+              >
+                {t("functionHosting.btnRefresh")}
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Rocket size={13} />}
+                onClick={() => openDeployModal(selectedPkg?.runtimeName)}
+                data-testid="fn-deploy-btn"
+              >
+                {t("functionHosting.btnDeployRelease")}
+              </Button>
+            </>
+          )}
         </div>
       </div>
+
+      {hostMode === "compute" ? (
+        <ComputeModulesPanel session={session} />
+      ) : (
+        <>
 
       {/* Active Hosting Drivers Banner */}
       <Callout
@@ -1674,6 +1695,8 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
           )}
         </div>
       </Drawer>
+        </>
+      )}
     </div>
   );
 }

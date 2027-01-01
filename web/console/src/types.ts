@@ -917,7 +917,19 @@ export interface AutomationType {
   enabled: boolean;
   trigger: {
     event?: { objectType?: string; interfaceType?: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
-    schedule?: { cron: string; timezone?: string };
+    schedule?: {
+      cron: string;
+      timezone?: string;
+      objectSet?: {
+        objectType?: string;
+        interfaceType?: string;
+        savedObjectSetId?: string;
+        where?: Record<string, unknown>;
+        condition?: string;
+      };
+      executionMode?: "ONCE" | "FOR_EACH_OBJECT" | "ATOMIC_BATCH" | string;
+      maxObjectsPerRun?: number;
+    };
     objectSet?: {
       objectType?: string;
       interfaceType?: string;
@@ -947,6 +959,14 @@ export interface AutomationType {
       condition?: string;
       bufferMeters?: number;
       includeInitialSync?: boolean;
+    };
+    platformEvent?: {
+      kinds: string[];
+      minSeverity?: string;
+      objectType?: string;
+      pipeline?: string;
+      quarantineThreshold?: number;
+      condition?: string;
     };
   };
   action?: { type?: string; parameters?: Record<string, string> };
@@ -3897,7 +3917,7 @@ export interface EventSubscriptionStatus {
   objectType: string;
   principalId: string;
   events: string[];
-  targetKind: "webhook" | "kafka" | string;
+  targetKind: "webhook" | "kafka" | "stream" | string;
   targetRef: string;
   partitions: number;
   lastOutboxId: number;
@@ -6068,6 +6088,126 @@ export interface FunctionHostAuditEvent {
   summary: string;
   details?: Record<string, unknown>;
   createdAt: string;
+}
+
+export interface CloudEventEnvelope {
+  specversion: string;
+  id: string;
+  source: string;
+  type: string;
+  subject: string;
+  time: string;
+  datacontenttype: string;
+  outboxId: number;
+  eventType: "ADDED" | "MODIFIED" | "REMOVED" | string;
+  data: Record<string, unknown>;
+}
+
+export interface EventSubscriptionPullResponse {
+  ontology: string;
+  subscription: string;
+  consumerGroup: string;
+  startCursor: number;
+  nextCursor: number;
+  ackedCursor: number;
+  hasMore: boolean;
+  events: CloudEventEnvelope[];
+}
+
+export interface EventSubscriptionConsumerCursor {
+  orgId: string;
+  ontology: string;
+  subscriptionName: string;
+  consumerGroup: string;
+  lastOutboxId: number;
+  ackedBy?: string;
+  deliveredCount: number;
+  updatedAt: string;
+}
+
+export interface ComputeModuleReplica {
+  id: string;
+  orgId: string;
+  moduleId: string;
+  ontology: string;
+  moduleName: string;
+  replicaIndex: number;
+  containerHandle?: string;
+  endpoint?: string;
+  status: "STARTING" | "HEALTHY" | "UNHEALTHY" | "RESTARTING" | "STOPPED" | string;
+  healthFailures: number;
+  restartCount: number;
+  lastHealthAt?: string;
+  lastError?: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface ComputeModule {
+  id: string;
+  orgId: string;
+  ontology: string;
+  moduleName: string;
+  displayName?: string;
+  description?: string;
+  driver: FunctionHostDriver;
+  imageRef?: string;
+  externalUrl?: string;
+  containerPort: number;
+  healthPath: string;
+  desiredReplicas: number;
+  cpuMillicores: number;
+  memoryMb: number;
+  pidsLimit: number;
+  principalId: string;
+  envSecretRefs?: Record<string, string>;
+  status: "DEPLOYING" | "RUNNING" | "DEGRADED" | "STOPPED" | "FAILED" | string;
+  statusReason?: string;
+  tokenExpiresAt?: string;
+  tokenRotatedAt?: string;
+  accumulatedComputeSeconds: number;
+  lastAccountedAt?: string;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  replicas: ComputeModuleReplica[];
+}
+
+export interface ComputeModuleListResponse {
+  ontology: string;
+  availableDrivers: FunctionHostDriver[];
+  modules: ComputeModule[];
+}
+
+export interface ComputeModuleDetailResponse {
+  module: ComputeModule;
+  audit: FunctionHostAuditEvent[];
+  availableDrivers: FunctionHostDriver[];
+}
+
+export interface UpsertComputeModuleInput {
+  displayName?: string;
+  description?: string;
+  driver?: FunctionHostDriver;
+  imageRef?: string;
+  externalUrl?: string;
+  containerPort?: number;
+  healthPath?: string;
+  desiredReplicas?: number;
+  cpuMillicores?: number;
+  memoryMb?: number;
+  pidsLimit?: number;
+  principalId: string;
+  envSecretRefs?: Record<string, string>;
+  startImmediately?: boolean;
+}
+
+export interface ComputeModuleLogsResponse {
+  ontology: string;
+  moduleName: string;
+  tail: number;
+  logs: string;
 }
 
 export interface FunctionPackageListResponse {

@@ -13,8 +13,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -1793,6 +1795,7 @@ type ClientOptions struct {
 	ActionURL  string
 	AgentURL   string
 	Token      func() (string, error)
+	TokenFile  string
 	ScenarioID string
 	Branch     string
 	Purpose    string
@@ -1827,6 +1830,40 @@ type Transport struct {
 	http     *http.Client
 }
 
+// TokenFileProvider returns a concurrency-safe, mtime-checked bearer token reader for auto-rotated JWT files.
+func TokenFileProvider(path string) func() (string, error) {
+	var (
+		mu      sync.Mutex
+		modTime time.Time
+		cached  string
+	)
+	return func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		if cached != "" && info.ModTime().Equal(modTime) {
+			return cached, nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		cached = strings.TrimSpace(string(raw))
+		modTime = info.ModTime()
+		return cached, nil
+	}
+}
+
+// WithTokenFile returns a copy of opts configured to hot-reload bearer tokens from path.
+func WithTokenFile(opts ClientOptions, path string) ClientOptions {
+	opts.TokenFile = path
+	opts.Token = TokenFileProvider(path)
+	return opts
+}
+
 func newTransport(ontology string, opts ClientOptions) *Transport {
 	hc := opts.HTTPClient
 	if hc == nil {
@@ -1837,6 +1874,18 @@ func newTransport(ontology string, opts ClientOptions) *Transport {
 		hdrs[k] = v
 	}
 	opts.Headers = hdrs
+	if opts.Token == nil {
+		tf := strings.TrimSpace(opts.TokenFile)
+		if tf == "" {
+			tf = strings.TrimSpace(os.Getenv("ONTO_COMPUTE_TOKEN_FILE"))
+		}
+		if tf == "" {
+			tf = strings.TrimSpace(os.Getenv("ONTO_TOKEN_FILE"))
+		}
+		if tf != "" {
+			opts.Token = TokenFileProvider(tf)
+		}
+	}
 	if opts.ClientID == "" {
 		opts.ClientID = "osdk/go/" + ontology
 	}
@@ -3376,6 +3425,172 @@ func (c *ReportsClient) GenerateDossiers(ctx context.Context, reportID string, r
 	return out, nil
 }
 
+// CloudEventEnvelope represents one security-trimmed CNCF CloudEvents 1.0 record from an EventSubscription stream.
+type CloudEventEnvelope struct {
+	SpecVersion     string         `json:"specversion"`
+	ID              string         `json:"id"`
+	Source          string         `json:"source"`
+	Type            string         `json:"type"`
+	Subject         string         `json:"subject"`
+	Time            string         `json:"time"`
+	DataContentType string         `json:"datacontenttype"`
+	OutboxID        int64          `json:"outboxId"`
+	EventType       string         `json:"eventType"`
+	Data            map[string]any `json:"data"`
+}
+
+// EventSubscriptionPullRequest configures a cursor-based inbound batch pull.
+type EventSubscriptionPullRequest struct {
+	ConsumerGroup string `json:"consumerGroup,omitempty"`
+	AfterOutboxID *int64 `json:"afterOutboxId,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+}
+
+// EventSubscriptionPullResponse is returned by EventSubscriptionsClient.Pull.
+type EventSubscriptionPullResponse struct {
+	Ontology      string               `json:"ontology"`
+	Subscription  string               `json:"subscription"`
+	ConsumerGroup string               `json:"consumerGroup"`
+	StartCursor   int64                `json:"startCursor"`
+	NextCursor    int64                `json:"nextCursor"`
+	AckedCursor   int64                `json:"ackedCursor"`
+	HasMore       bool                 `json:"hasMore"`
+	Events        []CloudEventEnvelope `json:"events"`
+}
+
+// EventSubscriptionAckRequest monotonically advances a consumer group's cursor.
+type EventSubscriptionAckRequest struct {
+	ConsumerGroup  string `json:"consumerGroup,omitempty"`
+	LastOutboxID   int64  `json:"lastOutboxId"`
+	DeliveredCount int64  `json:"deliveredCount,omitempty"`
+}
+
+// EventSubscriptionConsumerCursor mirrors the persisted consumer-group cursor.
+type EventSubscriptionConsumerCursor struct {
+	OrgID            string `json:"orgId"`
+	Ontology         string `json:"ontology"`
+	SubscriptionName string `json:"subscriptionName"`
+	ConsumerGroup    string `json:"consumerGroup"`
+	LastOutboxID     int64  `json:"lastOutboxId"`
+	AckedBy          string `json:"ackedBy,omitempty"`
+	DeliveredCount   int64  `json:"deliveredCount"`
+	UpdatedAt        string `json:"updatedAt"`
+}
+
+// EventSubscriptionStreamOptions configures inbound CloudEvents 1.0 SSE streaming.
+type EventSubscriptionStreamOptions struct {
+	ConsumerGroup string
+	AfterOutboxID *int64
+	LastEventID   string
+	Once          bool
+}
+
+// EventSubscriptionsClient consumes inbound EventSubscription CloudEvents 1.0 SSE and Pull/Ack streams.
+type EventSubscriptionsClient struct{ t *Transport }
+
+func (c *EventSubscriptionsClient) Pull(ctx context.Context, subscriptionName string, req EventSubscriptionPullRequest) (*EventSubscriptionPullResponse, error) {
+	var out EventSubscriptionPullResponse
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/event-subscriptions/"+url.PathEscape(subscriptionName)+"/pull", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *EventSubscriptionsClient) Ack(ctx context.Context, subscriptionName string, req EventSubscriptionAckRequest) (*EventSubscriptionConsumerCursor, error) {
+	var out EventSubscriptionConsumerCursor
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/event-subscriptions/"+url.PathEscape(subscriptionName)+"/ack", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *EventSubscriptionsClient) Stream(ctx context.Context, subscriptionName string, opts EventSubscriptionStreamOptions, onEvent func(CloudEventEnvelope) error) error {
+	q := url.Values{}
+	if opts.ConsumerGroup != "" {
+		q.Set("consumerGroup", opts.ConsumerGroup)
+	}
+	if opts.AfterOutboxID != nil {
+		q.Set("afterOutboxId", strconv.FormatInt(*opts.AfterOutboxID, 10))
+	}
+	if opts.Once {
+		q.Set("once", "true")
+	}
+	p := "/event-subscriptions/" + url.PathEscape(subscriptionName) + "/stream"
+	if enc := q.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	extra := map[string]string{}
+	if opts.LastEventID != "" {
+		extra["Last-Event-ID"] = opts.LastEventID
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.t.baseURL("query")+p, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if c.t.opts.ClientID != "" {
+		req.Header.Set("X-Onto-Client", c.t.opts.ClientID)
+	}
+	for k, v := range c.t.opts.Headers {
+		req.Header.Set(k, v)
+	}
+	c.t.applyContextHeaders(ctx, req)
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	if c.t.opts.Token != nil {
+		tok, err := c.t.opts.Token()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	streamClient := &http.Client{Transport: c.t.http.Transport}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(resp.Body)
+		return decodeOntologyError(resp.StatusCode, raw)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var dataLines []string
+	flush := func() error {
+		if len(dataLines) == 0 {
+			return nil
+		}
+		raw := strings.Join(dataLines, "\n")
+		dataLines = nil
+		var ce CloudEventEnvelope
+		if err := json.Unmarshal([]byte(raw), &ce); err != nil {
+			return nil
+		}
+		return onEvent(ce)
+	}
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimPrefix(line[5:], " "))
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return flush()
+}
+
 // ---------------------------------------------------------------------------
 // Multimodal Media Sets Runtime (emitted only when Media Sets are in SDK scope)
 // ---------------------------------------------------------------------------
@@ -4047,6 +4262,9 @@ type Client struct {
 	Agents           AgentsClient
 	Functions        FunctionsClient
 	Actions          ActionsClient
+
+	// EventSubscriptions consumes inbound CloudEvents 1.0 SSE and Pull/Ack streams.
+	EventSubscriptions *EventSubscriptionsClient
 }
 
 func buildClient(t *Transport) *Client {
@@ -4062,23 +4280,24 @@ func buildClient(t *Transport) *Client {
 		Interfaces: InterfacesClient{
 			StatusTracked: &InterfaceSet[StatusTrackedProperties]{t: t, APIName: "StatusTracked"},
 		},
-		ObjectSets:       &ObjectSetClient{t: t},
-		SavedObjectSets:  &SavedObjectSetsClient{t: t},
-		TimeSeries:       &TimeSeriesClient{t: t},
-		Scenarios:        &ScenarioClient{t: t},
-		Approvals:        &ApprovalClient{t: t},
-		Attachments:      &AttachmentClient{t: t},
-		ActionRuns:       &ActionRunsClient{t: t},
-		ActionJobs:       &ActionJobsClient{t: t},
-		Cipher:           &CipherClient{t: t},
-		ScheduledActions: &ScheduledActionsClient{t: t},
-		Security:         &SecurityClient{t: t},
-		Process:          &ProcessClient{t: t},
-		EntityResolution: &EntityResolutionClient{t: t},
-		Graph:            &GraphClient{t: t},
-		Reports:          &ReportsClient{t: t},
-		MediaSets:        mediaSets,
-		Media:            mediaSets,
+		ObjectSets:         &ObjectSetClient{t: t},
+		SavedObjectSets:    &SavedObjectSetsClient{t: t},
+		TimeSeries:         &TimeSeriesClient{t: t},
+		Scenarios:          &ScenarioClient{t: t},
+		Approvals:          &ApprovalClient{t: t},
+		Attachments:        &AttachmentClient{t: t},
+		ActionRuns:         &ActionRunsClient{t: t},
+		ActionJobs:         &ActionJobsClient{t: t},
+		Cipher:             &CipherClient{t: t},
+		ScheduledActions:   &ScheduledActionsClient{t: t},
+		Security:           &SecurityClient{t: t},
+		Process:            &ProcessClient{t: t},
+		EntityResolution:   &EntityResolutionClient{t: t},
+		Graph:              &GraphClient{t: t},
+		Reports:            &ReportsClient{t: t},
+		EventSubscriptions: &EventSubscriptionsClient{t: t},
+		MediaSets:          mediaSets,
+		Media:              mediaSets,
 		Agents: AgentsClient{
 			MroCopilot: &TypedAgentClient{t: t, APIName: "mroCopilot"},
 		},

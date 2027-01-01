@@ -36,9 +36,11 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/serviceprincipal"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Limits.
@@ -240,6 +242,9 @@ type Service struct {
 	memExports *MemExportStore
 	// Outbox powers Live ObjectSet SSE subscriptions (/objectSets/{id}/watch).
 	Outbox OutboxWatcher
+	// EventStreamPool and ServicePrincipals power inbound EventSubscription CloudEvents 1.0 SSE / Pull / Ack streams.
+	EventStreamPool   *pgxpool.Pool
+	ServicePrincipals serviceprincipal.Resolver
 
 	// OpenSearch, Embedder, PgVector, and Reranker enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2);
 	// when OpenSearch is nil, PgVector + EmbedderRouter provide built-in PostgreSQL pgvector search.

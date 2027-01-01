@@ -3157,6 +3157,150 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/{name}/stream:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      description: Declared eventSubscription apiName.
+      schema:
+        type: string
+    get:
+      operationId: streamEventSubscription
+      summary: Stream real-time security-trimmed CloudEvents 1.0 envelopes over SSE
+      description: >-
+        Streams CloudEvents 1.0 JSON frames over Server-Sent Events with dual zero-trust security trimming
+        (intersection of the subscription SERVICE principal and live HTTP caller permissions),
+        Last-Event-ID resumability, 20-second keepalive heartbeats, and fail-closed EVENT_STREAM_READ auditing.
+      tags:
+      - events
+      parameters:
+      - name: consumerGroup
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: afterOutboxId
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - name: Last-Event-ID
+        in: header
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Continuous text/event-stream delivering CNCF CloudEvents 1.0 frames.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/{name}/pull:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: pullEventSubscription
+      summary: Pull a cursor-based batch of security-trimmed CloudEvents 1.0 envelopes
+      tags:
+      - events
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                consumerGroup:
+                  type: string
+                afterOutboxId:
+                  type: integer
+                  format: int64
+                limit:
+                  type: integer
+      responses:
+        '200':
+          description: Security-trimmed CloudEvents 1.0 batch and cursor metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/event-subscriptions/{name}/ack:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: ackEventSubscription
+      summary: Monotonically advance the persisted consumer-group cursor for an EventSubscription
+      tags:
+      - events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - lastOutboxId
+              properties:
+                consumerGroup:
+                  type: string
+                lastOutboxId:
+                  type: integer
+                  format: int64
+                deliveredCount:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Updated consumer cursor record.
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/security/explain:
     parameters:
     - name: ont

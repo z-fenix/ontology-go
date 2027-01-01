@@ -2119,6 +2119,39 @@
             return this;
         }
 
+        /** Hot-reloads a bearer token from an auto-rotated JWT file (e.g. /var/run/ontology/token) on mtime change. */
+        public ClientOptions tokenFile(java.nio.file.Path path) {
+            this.token = tokenFileSupplier(java.util.Objects.requireNonNull(path, "path is required"));
+            return this;
+        }
+
+        /** Hot-reloads a bearer token from an auto-rotated JWT file path on mtime change. */
+        public ClientOptions tokenFile(String path) {
+            return tokenFile(java.nio.file.Path.of(java.util.Objects.requireNonNull(path, "path is required")));
+        }
+
+        static Supplier<String> tokenFileSupplier(java.nio.file.Path path) {
+            final Object lock = new Object();
+            final java.nio.file.attribute.FileTime[] lastMtime = new java.nio.file.attribute.FileTime[1];
+            final String[] cached = new String[1];
+            return () -> {
+                synchronized (lock) {
+                    try {
+                        java.nio.file.attribute.FileTime mt = java.nio.file.Files.getLastModifiedTime(path);
+                        if (cached[0] != null && mt.equals(lastMtime[0])) {
+                            return cached[0];
+                        }
+                        String tok = java.nio.file.Files.readString(path, StandardCharsets.UTF_8).trim();
+                        cached[0] = tok;
+                        lastMtime[0] = mt;
+                        return tok;
+                    } catch (IOException e) {
+                        throw new OntologyException(0, "TOKEN_FILE_ERROR", "read token file " + path + ": " + e.getMessage(), new LinkedHashMap<>());
+                    }
+                }
+            };
+        }
+
         /** An extra header on every request (e.g. X-Actor for a development backend). */
         public ClientOptions header(String name, String value) {
             this.headers.put(name, value);
@@ -2153,6 +2186,15 @@
 
         private Transport(String ontology, ClientOptions options, HttpClient http, String defaultClientId) {
             this.ontology = ontology;
+            if (options.token == null) {
+                String tf = System.getenv("ONTO_COMPUTE_TOKEN_FILE");
+                if (tf == null || tf.isBlank()) {
+                    tf = System.getenv("ONTO_TOKEN_FILE");
+                }
+                if (tf != null && !tf.isBlank()) {
+                    options.tokenFile(tf.trim());
+                }
+            }
             this.options = options;
             this.http = http;
             this.defaultClientId = (defaultClientId != null && !defaultClientId.isEmpty()) ? defaultClientId : ("osdk/java/" + ontology);
@@ -4933,5 +4975,122 @@
         public Map<String, Object> generateDossiers(String reportId, Map<String, Object> req) {
             return transport.request("query", "POST", "/reports/" + Transport.enc(reportId) + "/generate-dossiers",
                     req == null ? new LinkedHashMap<>() : req, null);
+        }
+    }
+
+    /** One CNCF CloudEvents 1.0 envelope from an inbound EventSubscription stream. */
+    public record CloudEventEnvelope(String specversion, String id, String source, String type, String subject,
+            String time, String datacontenttype, long outboxId, String eventType, Map<String, Object> data) {
+        static CloudEventEnvelope fromJson(Map<String, Object> m) {
+            Long oid = Json.lng(m.get("outboxId"));
+            return new CloudEventEnvelope(
+                    Json.str(m.get("specversion")),
+                    Json.str(m.get("id")),
+                    Json.str(m.get("source")),
+                    Json.str(m.get("type")),
+                    Json.str(m.get("subject")),
+                    Json.str(m.get("time")),
+                    Json.str(m.get("datacontenttype")),
+                    oid == null ? 0L : oid.longValue(),
+                    Json.str(m.get("eventType")),
+                    Json.obj(m.get("data")));
+        }
+    }
+
+    /** Batch pull response from POST /event-subscriptions/{name}/pull. */
+    public record EventSubscriptionPullResponse(String ontology, String subscription, String consumerGroup,
+            long startCursor, long nextCursor, long ackedCursor, boolean hasMore, List<CloudEventEnvelope> events) {
+    }
+
+    /** Persisted consumer cursor returned by POST /event-subscriptions/{name}/ack. */
+    public record EventSubscriptionConsumerCursor(String orgId, String ontology, String subscriptionName,
+            String consumerGroup, long lastOutboxId, String ackedBy, long deliveredCount, String updatedAt) {
+    }
+
+    /** Client operations for inbound EventSubscription CloudEvents 1.0 SSE and Pull/Ack consumer streams. */
+    public static final class EventSubscriptionsApi {
+        private final Transport transport;
+
+        EventSubscriptionsApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public EventSubscriptionPullResponse pull(String subscriptionName, String consumerGroup, Long afterOutboxId, Integer limit) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (consumerGroup != null && !consumerGroup.isEmpty()) {
+                body.put("consumerGroup", consumerGroup);
+            }
+            if (afterOutboxId != null) {
+                body.put("afterOutboxId", afterOutboxId);
+            }
+            if (limit != null) {
+                body.put("limit", limit);
+            }
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/event-subscriptions/" + Transport.enc(subscriptionName) + "/pull", body, null);
+            List<CloudEventEnvelope> evs = new ArrayList<>();
+            for (Object item : Json.list(d.get("events"))) {
+                evs.add(CloudEventEnvelope.fromJson(Json.obj(item)));
+            }
+            Long sc = Json.lng(d.get("startCursor"));
+            Long nc = Json.lng(d.get("nextCursor"));
+            Long ac = Json.lng(d.get("ackedCursor"));
+            return new EventSubscriptionPullResponse(
+                    Json.str(d.get("ontology")),
+                    Json.str(d.get("subscription")),
+                    Json.str(d.get("consumerGroup")),
+                    sc == null ? 0L : sc.longValue(),
+                    nc == null ? 0L : nc.longValue(),
+                    ac == null ? 0L : ac.longValue(),
+                    Boolean.TRUE.equals(d.get("hasMore")),
+                    evs);
+        }
+
+        public EventSubscriptionConsumerCursor ack(String subscriptionName, String consumerGroup, long lastOutboxId, long deliveredCount) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (consumerGroup != null && !consumerGroup.isEmpty()) {
+                body.put("consumerGroup", consumerGroup);
+            }
+            body.put("lastOutboxId", lastOutboxId);
+            body.put("deliveredCount", deliveredCount);
+            Map<String, Object> d = transport.request("query", "POST",
+                    "/event-subscriptions/" + Transport.enc(subscriptionName) + "/ack", body, null);
+            Long lid = Json.lng(d.get("lastOutboxId"));
+            Long dc = Json.lng(d.get("deliveredCount"));
+            return new EventSubscriptionConsumerCursor(
+                    Json.str(d.get("orgId")),
+                    Json.str(d.get("ontology")),
+                    Json.str(d.get("subscriptionName")),
+                    Json.str(d.get("consumerGroup")),
+                    lid == null ? 0L : lid.longValue(),
+                    Json.str(d.get("ackedBy")),
+                    dc == null ? 0L : dc.longValue(),
+                    Json.str(d.get("updatedAt")));
+        }
+
+        public void stream(String subscriptionName, String consumerGroup, Long afterOutboxId, String lastEventId,
+                boolean once, Consumer<CloudEventEnvelope> onEvent) {
+            StringBuilder q = new StringBuilder();
+            if (consumerGroup != null && !consumerGroup.isEmpty()) {
+                q.append(q.length() == 0 ? "?" : "&").append("consumerGroup=").append(Transport.enc(consumerGroup));
+            }
+            if (afterOutboxId != null) {
+                q.append(q.length() == 0 ? "?" : "&").append("afterOutboxId=").append(afterOutboxId);
+            }
+            if (once) {
+                q.append(q.length() == 0 ? "?" : "&").append("once=true");
+            }
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (lastEventId != null && !lastEventId.isEmpty()) {
+                hdrs.put("Last-Event-ID", lastEventId);
+            }
+            transport.streamSSE("query", "GET",
+                    "/event-subscriptions/" + Transport.enc(subscriptionName) + "/stream" + q,
+                    null, hdrs,
+                    we -> {
+                        if (we.raw() != null && !we.raw().isEmpty()) {
+                            onEvent.accept(CloudEventEnvelope.fromJson(we.raw()));
+                        }
+                    });
         }
     }

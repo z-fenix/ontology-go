@@ -77,14 +77,31 @@ type rawAutomationType struct {
 // of event/schedule/objectSet/timeseries/geofence was not written as a true nil (not a zero-valued struct),
 // for the AU001 exactly-one check.
 type rawAutomationTrig struct {
-	Event      *AutomationEvent             `yaml:"event"`
-	Schedule   *AutomationSchedule          `yaml:"schedule"`
-	ObjectSet  *AutomationObjectSetTrigger  `yaml:"objectSet"`
-	TimeSeries *AutomationTimeSeriesTrigger `yaml:"timeseries"`
-	Geofence   *AutomationGeofenceTrigger   `yaml:"geofence"`
+	Event         *AutomationEvent                `yaml:"event"`
+	Schedule      *AutomationSchedule             `yaml:"schedule"`
+	ObjectSet     *AutomationObjectSetTrigger     `yaml:"objectSet"`
+	TimeSeries    *AutomationTimeSeriesTrigger    `yaml:"timeseries"`
+	Geofence      *AutomationGeofenceTrigger      `yaml:"geofence"`
+	PlatformEvent *AutomationPlatformEventTrigger `yaml:"platformEvent"`
 }
 
 var validGeofenceTransitions = map[string]bool{"ENTER": true, "EXIT": true, "BOTH": true}
+var validScheduleExecutionModes = map[string]bool{"ONCE": true, "FOR_EACH_OBJECT": true, "ATOMIC_BATCH": true}
+var validPlatformEventKinds = map[string]bool{
+	"DATA_HEALTH_VIOLATION":   true,
+	"SCHEMA_DRIFT_DETECTED":   true,
+	"PIPELINE_FAILED":         true,
+	"QUARANTINE_SPIKE":        true,
+	"FINOPS_BUDGET_THRESHOLD": true,
+}
+var validPlatformEventSeverities = map[string]bool{
+	"INFO":     true,
+	"WARNING":  true,
+	"WARN":     true,
+	"CRITICAL": true,
+	"BREACH":   true,
+}
+var savedObjectSetIDRe = regexp.MustCompile(`^sos_[a-zA-Z0-9_-]{4,64}$`)
 
 var validObjectSetModes = map[string]bool{"ADDED": true, "REMOVED": true, "THRESHOLD": true}
 var validThresholdOps = map[string]bool{"gt": true, "gte": true, "lt": true, "lte": true, "eq": true}
@@ -228,8 +245,11 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 	if raw.Geofence != nil {
 		setCount++
 	}
+	if raw.PlatformEvent != nil {
+		setCount++
+	}
 	if setCount != 1 {
-		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event, schedule, objectSet, timeseries, or geofence")
+		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event, schedule, objectSet, timeseries, geofence, or platformEvent")
 		return
 	}
 	switch {
@@ -265,14 +285,87 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 			c.errf("AU005", fieldPos(f, tn, "event"), p+".trigger.event.condition", "unbalanced template braces in condition %q", ev.Condition)
 		}
 	case raw.Schedule != nil:
-		c.checkKeys(f, fieldNode(tn, "schedule"), p+".trigger.schedule", "cron", "timezone")
+		sn := fieldNode(tn, "schedule")
+		sp := p + ".trigger.schedule"
+		c.checkKeys(f, sn, sp, "cron", "timezone", "objectSet", "executionMode", "maxObjectsPerRun")
 		sc := *raw.Schedule
+		sc.ExecutionMode = strings.ToUpper(strings.TrimSpace(sc.ExecutionMode))
 		at.Trigger.Schedule = &sc
 		if !validCron(sc.Cron) {
-			c.errf("AU003", fieldPos(f, tn, "schedule"), p+".trigger.schedule.cron", "invalid 5-field cron expression %q", sc.Cron)
+			c.errf("AU003", fieldPos(f, tn, "schedule"), sp+".cron", "invalid 5-field cron expression %q", sc.Cron)
 		}
 		if sc.Timezone != "" && !validTimezone(sc.Timezone) {
-			c.errf("AU003", fieldPos(f, tn, "schedule"), p+".trigger.schedule.timezone", "unknown IANA time zone %q", sc.Timezone)
+			c.errf("AU003", fieldPos(f, tn, "schedule"), sp+".timezone", "unknown IANA time zone %q", sc.Timezone)
+		}
+		if sc.ObjectSet != nil {
+			osn := fieldNode(sn, "objectSet")
+			osp := sp + ".objectSet"
+			c.checkKeys(f, osn, osp, "objectType", "interfaceType", "savedObjectSetId", "where", "condition")
+			osRef := *sc.ObjectSet
+			osRef.ObjectType = strings.TrimSpace(osRef.ObjectType)
+			osRef.InterfaceType = strings.TrimSpace(osRef.InterfaceType)
+			osRef.SavedObjectSetID = strings.TrimSpace(osRef.SavedObjectSetID)
+			sc.ObjectSet = &osRef
+			srcCount := 0
+			if osRef.ObjectType != "" {
+				srcCount++
+			}
+			if osRef.InterfaceType != "" {
+				srcCount++
+			}
+			if osRef.SavedObjectSetID != "" {
+				srcCount++
+			}
+			if srcCount != 1 {
+				c.errf("AU013", posOf(f, osn), osp, "schedule.objectSet must declare exactly one of objectType, interfaceType, or savedObjectSetId")
+			} else if osRef.ObjectType != "" {
+				ot := c.out.ObjectTypes[osRef.ObjectType]
+				if ot == nil {
+					c.errf("AU013", fieldPos(f, osn, "objectType"), osp+".objectType",
+						"unknown object type %q%s", osRef.ObjectType, didYouMean(osRef.ObjectType, keys(c.out.ObjectTypes)))
+				} else if len(osRef.Where) > 0 {
+					if err := validateEventSubFilterMap(ot, osRef.Where); err != nil {
+						c.errf("AU013", fieldPos(f, osn, "where"), osp+".where", "invalid schedule.objectSet.where on %s: %v", ot.APIName, err)
+					}
+				}
+			} else if osRef.InterfaceType != "" {
+				if _, ok := c.out.InterfaceTypes[osRef.InterfaceType]; !ok {
+					c.errf("AU013", fieldPos(f, osn, "interfaceType"), osp+".interfaceType",
+						"unknown interface type %q%s", osRef.InterfaceType, didYouMean(osRef.InterfaceType, keys(c.out.InterfaceTypes)))
+				}
+			} else if !savedObjectSetIDRe.MatchString(osRef.SavedObjectSetID) {
+				c.errf("AU013", fieldPos(f, osn, "savedObjectSetId"), osp+".savedObjectSetId",
+					"savedObjectSetId %q must match %s", osRef.SavedObjectSetID, savedObjectSetIDRe)
+			}
+			if openN, closeN := countTemplates(osRef.Condition); openN != closeN {
+				c.errf("AU005", fieldPos(f, osn, "condition"), osp+".condition", "unbalanced template braces in condition %q", osRef.Condition)
+			}
+			if sc.ExecutionMode == "" {
+				sc.ExecutionMode = "FOR_EACH_OBJECT"
+			} else if !validScheduleExecutionModes[sc.ExecutionMode] {
+				c.errf("AU013", fieldPos(f, sn, "executionMode"), sp+".executionMode",
+					"schedule executionMode must be ONCE, FOR_EACH_OBJECT, or ATOMIC_BATCH; got %q", raw.Schedule.ExecutionMode)
+			}
+			if sc.MaxObjectsPerRun < 0 || sc.MaxObjectsPerRun > 1000 {
+				c.errf("AU013", fieldPos(f, sn, "maxObjectsPerRun"), sp+".maxObjectsPerRun",
+					"schedule maxObjectsPerRun must be between 1 and 1000; got %d", sc.MaxObjectsPerRun)
+			}
+			if sc.MaxObjectsPerRun == 0 {
+				sc.MaxObjectsPerRun = 200
+			}
+			if sc.ExecutionMode == "ATOMIC_BATCH" && strings.TrimSpace(at.Action.Type) == "" {
+				c.errf("AU013", fieldPos(f, sn, "executionMode"), sp+".executionMode",
+					"schedule executionMode ATOMIC_BATCH requires a top-level action block")
+			}
+		} else {
+			if sc.ExecutionMode != "" && sc.ExecutionMode != "ONCE" {
+				c.errf("AU013", fieldPos(f, sn, "executionMode"), sp+".executionMode",
+					"schedule executionMode %q requires schedule.objectSet to be declared", sc.ExecutionMode)
+			}
+			if sc.MaxObjectsPerRun != 0 {
+				c.errf("AU013", fieldPos(f, sn, "maxObjectsPerRun"), sp+".maxObjectsPerRun",
+					"schedule maxObjectsPerRun requires schedule.objectSet to be declared")
+			}
 		}
 	case raw.ObjectSet != nil:
 		c.checkKeys(f, fieldNode(tn, "objectSet"), p+".trigger.objectSet", "objectType", "interfaceType", "mode", "condition", "thresholdOp", "thresholdValue", "pollIntervalSeconds")
@@ -379,6 +472,55 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 		if openN, closeN := countTemplates(gf.Condition); openN != closeN {
 			c.errf("AU005", fieldPos(f, gfn, "condition"), gp+".condition", "unbalanced template braces in condition %q", gf.Condition)
 		}
+	case raw.PlatformEvent != nil:
+		pen := fieldNode(tn, "platformEvent")
+		pep := p + ".trigger.platformEvent"
+		c.checkKeys(f, pen, pep, "kinds", "minSeverity", "objectType", "pipeline", "quarantineThreshold", "condition")
+		pe := *raw.PlatformEvent
+		pe.MinSeverity = strings.ToUpper(strings.TrimSpace(pe.MinSeverity))
+		pe.ObjectType = strings.TrimSpace(pe.ObjectType)
+		pe.Pipeline = strings.TrimSpace(pe.Pipeline)
+		if len(pe.Kinds) == 0 {
+			c.errf("AU014", fieldPos(f, pen, "kinds"), pep+".kinds",
+				"platformEvent.kinds must declare at least one event kind")
+		} else {
+			seenKinds := map[string]bool{}
+			normKinds := make([]string, 0, len(pe.Kinds))
+			for _, rawKind := range pe.Kinds {
+				k := strings.ToUpper(strings.TrimSpace(rawKind))
+				if !validPlatformEventKinds[k] {
+					c.errf("AU014", fieldPos(f, pen, "kinds"), pep+".kinds",
+						"invalid platformEvent kind %q (allowed: DATA_HEALTH_VIOLATION, SCHEMA_DRIFT_DETECTED, PIPELINE_FAILED, QUARANTINE_SPIKE, FINOPS_BUDGET_THRESHOLD)", rawKind)
+					continue
+				}
+				if seenKinds[k] {
+					c.errf("AU014", fieldPos(f, pen, "kinds"), pep+".kinds",
+						"duplicate platformEvent kind %q", k)
+					continue
+				}
+				seenKinds[k] = true
+				normKinds = append(normKinds, k)
+			}
+			pe.Kinds = normKinds
+		}
+		if pe.MinSeverity != "" && !validPlatformEventSeverities[pe.MinSeverity] {
+			c.errf("AU014", fieldPos(f, pen, "minSeverity"), pep+".minSeverity",
+				"platformEvent.minSeverity must be INFO, WARNING, WARN, CRITICAL, or BREACH; got %q", raw.PlatformEvent.MinSeverity)
+		}
+		if pe.ObjectType != "" {
+			if _, ok := c.out.ObjectTypes[pe.ObjectType]; !ok {
+				c.errf("AU014", fieldPos(f, pen, "objectType"), pep+".objectType",
+					"unknown object type %q%s", pe.ObjectType, didYouMean(pe.ObjectType, keys(c.out.ObjectTypes)))
+			}
+		}
+		if pe.QuarantineThreshold < 0 || pe.QuarantineThreshold > 1000000 {
+			c.errf("AU014", fieldPos(f, pen, "quarantineThreshold"), pep+".quarantineThreshold",
+				"platformEvent.quarantineThreshold must be between 0 and 1000000; got %d", pe.QuarantineThreshold)
+		}
+		if openN, closeN := countTemplates(pe.Condition); openN != closeN {
+			c.errf("AU005", fieldPos(f, pen, "condition"), pep+".condition", "unbalanced template braces in condition %q", pe.Condition)
+		}
+		at.Trigger.PlatformEvent = &pe
 	}
 }
 

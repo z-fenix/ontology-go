@@ -934,6 +934,7 @@ class OntologyClient:
         self.entity_resolution = EntityResolutionAPI(t)
         self.graph = GraphAPI(t)
         self.reports = ReportsAPI(t)
+        self.event_subscriptions = EventSubscriptionsAPI(t)
 `)
 	if withMedia {
 		b.WriteString("        self.media_sets = MediaSetsAPI(t)\n        self.media = self.media_sets\n")
@@ -1099,10 +1100,10 @@ def create_client(query_url: str, action_url: Optional[str] = None, token: Optio
                   headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
                   scenario_id: Optional[str] = None, branch: Optional[str] = None,
                   agent_url: Optional[str] = None, client_id: Optional[str] = None,
-                  purpose: Optional[str] = None) -> OntologyClient:
-    """Creates a client. token returns a bearer token per request; headers are added to every request
-    (e.g. {"X-Actor": "alice"} for a development backend); client_id overrides X-Onto-Client."""
-    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url, client_id or DEFAULT_CLIENT_ID, purpose))
+                  purpose: Optional[str] = None, token_file: Optional[str] = None) -> OntologyClient:
+    """Creates a client. token returns a bearer token per request (or token_file hot-reloads an auto-rotated JWT file);
+    headers are added to every request (e.g. {"X-Actor": "alice"} for a development backend); client_id overrides X-Onto-Client."""
+    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch, agent_url, client_id or DEFAULT_CLIENT_ID, purpose, token_file))
 `)
 	return b.Bytes(), nil
 }

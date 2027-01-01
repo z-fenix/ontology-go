@@ -1671,6 +1671,8 @@ export interface ClientOptions {
   agentUrl?: string;
   /** Returns a bearer token for each request (OIDC access token). */
   token?: () => string | Promise<string>;
+  /** Optional path to an auto-rotated JWT file (e.g. /var/run/ontology/token in Compute Modules); reloaded on mtime change. */
+  tokenFile?: string;
   /** Optional Copy-on-Write Scenario ID forwarded as X-Onto-Scenario on reads and action applies. */
   scenarioId?: string;
   /** Optional Ontology global branch name forwarded as X-Onto-Branch on reads and action applies. */
@@ -1695,11 +1697,38 @@ export interface RequestContext {
 export class Transport {
   private readonly f: typeof fetch;
   private readonly defaultClientId: string;
+  private cachedToken?: string;
+  private cachedTokenMtime?: number;
   constructor(private readonly opts: ClientOptions, readonly ontology: string, defaultClientId?: string) {
     const f = opts.fetch ?? globalThis.fetch;
     if (!f) throw new Error("no fetch implementation available; pass ClientOptions.fetch");
     this.f = f;
     this.defaultClientId = defaultClientId || `osdk/ts/${ontology}`;
+  }
+
+  private async resolveBearerToken(): Promise<string | undefined> {
+    if (this.opts.token) {
+      return await this.opts.token();
+    }
+    const procEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    const filePath = this.opts.tokenFile || procEnv?.ONTO_COMPUTE_TOKEN_FILE || procEnv?.ONTO_TOKEN_FILE;
+    if (!filePath) return undefined;
+    const fsMod = "node:fs";
+    const dynamicImport = Function("m", "return import(m)") as (m: string) => Promise<{
+      promises: {
+        stat(p: string): Promise<{ mtimeMs: number }>;
+        readFile(p: string, enc: string): Promise<string>;
+      };
+    }>;
+    const fs = await dynamicImport(fsMod);
+    const st = await fs.promises.stat(filePath);
+    if (this.cachedToken !== undefined && this.cachedTokenMtime === st.mtimeMs) {
+      return this.cachedToken;
+    }
+    const tok = (await fs.promises.readFile(filePath, "utf8")).trim();
+    this.cachedToken = tok;
+    this.cachedTokenMtime = st.mtimeMs;
+    return tok;
   }
 
   withScenario(scenarioId: string): Transport {
@@ -1763,7 +1792,8 @@ export class Transport {
 
   async requestText(service: "query" | "action" | "agent", method: string, path: string, headers?: Record<string, string>): Promise<string> {
     const h = this.buildHeaders({ Accept: "text/csv, text/plain, */*", ...(headers ?? {}) }, false);
-    if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
+    const tok = await this.resolveBearerToken();
+    if (tok) h["Authorization"] = `Bearer ${tok}`;
     const res = await this.f(this.urlFor(service, path), { method, headers: h });
     const text = await res.text();
     if (!res.ok) {
@@ -1789,7 +1819,8 @@ export class Transport {
     signal?: AbortSignal,
   ): AsyncGenerator<{ event: string; id?: string; data: string }> {
     const h = this.buildHeaders({ Accept: "text/event-stream", ...(headers ?? {}) }, body !== undefined);
-    if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
+    const tok = await this.resolveBearerToken();
+    if (tok) h["Authorization"] = `Bearer ${tok}`;
     const res = await this.f(this.urlFor(service, path), {
       method,
       headers: h,
@@ -1843,7 +1874,8 @@ export class Transport {
   }
 
   private async send<T>(service: "query" | "action" | "agent", method: string, path: string, body: BodyInit | undefined, h: Record<string, string>): Promise<T> {
-    if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
+    const tok = await this.resolveBearerToken();
+    if (tok) h["Authorization"] = `Bearer ${tok}`;
     const res = await this.f(this.urlFor(service, path), {
       method,
       headers: h,
@@ -2782,5 +2814,91 @@ export class ReportsClient {
 
   generateDossiers(reportId: string, req: GenerateDossiersRequest): Promise<GenerateDossiersResult> {
     return this.t.request("query", "POST", `/reports/${encodeURIComponent(reportId)}/generate-dossiers`, req);
+  }
+}
+
+export interface CloudEventEnvelope {
+  specversion: string;
+  id: string;
+  source: string;
+  type: string;
+  subject: string;
+  time: string;
+  datacontenttype: string;
+  outboxId: number;
+  eventType: "ADDED" | "MODIFIED" | "REMOVED" | string;
+  data: Record<string, unknown>;
+}
+
+export interface EventSubscriptionPullRequest {
+  consumerGroup?: string;
+  afterOutboxId?: number;
+  limit?: number;
+}
+
+export interface EventSubscriptionPullResponse {
+  ontology: string;
+  subscription: string;
+  consumerGroup: string;
+  startCursor: number;
+  nextCursor: number;
+  ackedCursor: number;
+  hasMore: boolean;
+  events: CloudEventEnvelope[];
+}
+
+export interface EventSubscriptionAckRequest {
+  consumerGroup?: string;
+  lastOutboxId: number;
+  deliveredCount?: number;
+}
+
+export interface EventSubscriptionConsumerCursor {
+  orgId: string;
+  ontology: string;
+  subscriptionName: string;
+  consumerGroup: string;
+  lastOutboxId: number;
+  ackedBy?: string;
+  deliveredCount: number;
+  updatedAt: string;
+}
+
+export interface EventSubscriptionStreamOptions {
+  consumerGroup?: string;
+  afterOutboxId?: number;
+  lastEventId?: string;
+  once?: boolean;
+  signal?: AbortSignal;
+}
+
+/** Client operations for inbound EventSubscription CloudEvents 1.0 SSE and Pull/Ack consumer streams. */
+export class EventSubscriptionsClient {
+  constructor(private readonly t: Transport) {}
+
+  pull(subscriptionName: string, req: EventSubscriptionPullRequest = {}): Promise<EventSubscriptionPullResponse> {
+    return this.t.request("query", "POST", `/event-subscriptions/${encodeURIComponent(subscriptionName)}/pull`, req);
+  }
+
+  ack(subscriptionName: string, req: EventSubscriptionAckRequest): Promise<EventSubscriptionConsumerCursor> {
+    return this.t.request("query", "POST", `/event-subscriptions/${encodeURIComponent(subscriptionName)}/ack`, req);
+  }
+
+  async *stream(subscriptionName: string, opts: EventSubscriptionStreamOptions = {}): AsyncGenerator<CloudEventEnvelope> {
+    const q = new URLSearchParams();
+    if (opts.consumerGroup) q.set("consumerGroup", opts.consumerGroup);
+    if (opts.afterOutboxId !== undefined) q.set("afterOutboxId", String(opts.afterOutboxId));
+    if (opts.once) q.set("once", "true");
+    const qs = q.toString();
+    const path = `/event-subscriptions/${encodeURIComponent(subscriptionName)}/stream${qs ? "?" + qs : ""}`;
+    const hdrs: Record<string, string> = {};
+    if (opts.lastEventId) hdrs["Last-Event-ID"] = opts.lastEventId;
+    for await (const frame of this.t.streamSSE("query", "GET", path, undefined, hdrs, opts.signal)) {
+      try {
+        yield JSON.parse(frame.data) as CloudEventEnvelope;
+      } catch {
+        // ignore non-JSON frames
+      }
+    }
   }
 }

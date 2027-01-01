@@ -27,6 +27,7 @@ import (
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/pkgbundle"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
@@ -102,8 +103,9 @@ func main() {
 	codeEng := idgen.NewEngine(idgen.NewPGStore(pool))
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
+	spGrants := serviceprincipal.NewPGResolver(pool)
 	svc.SetServicePrincipalChecker(store.MissingActiveServicePrincipals)
-	svc.SetServicePrincipalGrants(serviceprincipal.NewPGResolver(pool).Ungranted)
+	svc.SetServicePrincipalGrants(spGrants.Ungranted)
 	pkgPolicy, err := pkgbundle.VerifyPolicyFromEnv()
 	if err != nil {
 		slog.Error("package signature verification configuration", "err", err)
@@ -166,6 +168,7 @@ func main() {
 			slog.Info("kubernetes function host driver enabled", "namespace", k8sCfg.Namespace, "networkPolicy", k8sCfg.NetworkPolicy)
 		}
 	}
+	reqTokens := auth.RequesterTokensFromEnv()
 	fnHostSvc := fnhost.NewService(fnhost.ServiceOptions{
 		Store:            fnhost.NewStore(pool),
 		DockerDriver:     dockerDrv,
@@ -175,6 +178,29 @@ func main() {
 		CompiledLoader:   svc.GetBranchCompiled,
 		SecretResolver:   secretProvider.Secret,
 		AllowedPrefixes:  dockerCfg.AllowedImagePrefixes,
+		ComputeTokenIssuer: func(ctx context.Context, ontology, principalID, moduleName string) (string, time.Time, bool, error) {
+			return reqTokens.ComputeModuleToken(ctx, ontology, principalID, moduleName)
+		},
+		ComputeFinOpsChecker: func(ctx context.Context, ontology, moduleName string) error {
+			return oms.CheckComputeFinOpsHardCap(ctx, pool, ontology, moduleName)
+		},
+		ComputePrincipalChecker: func(ctx context.Context, ontology, principalID string) error {
+			missing, merr := store.MissingActiveServicePrincipals(ctx, []string{principalID})
+			if merr != nil {
+				return merr
+			}
+			if len(missing) > 0 {
+				return apperr.New(http.StatusForbidden, "PRINCIPAL_INACTIVE", "principal %q is not an active SERVICE account", principalID)
+			}
+			ungranted, uerr := spGrants.Ungranted(ctx, ontology, []string{principalID})
+			if uerr != nil {
+				return uerr
+			}
+			if len(ungranted) > 0 {
+				return apperr.New(http.StatusForbidden, "SERVICE_PRINCIPAL_NOT_GRANTED", "service principal %q is not granted to ontology %q", principalID, ontology)
+			}
+			return nil
+		},
 	})
 	h.SetFunctionHost(fnHostSvc)
 
@@ -316,6 +342,8 @@ func main() {
 	go func() { backfillWorker.Run(ctx); close(backfillStopped) }()
 	vecBackfillStopped := make(chan struct{})
 	go func() { vecBackfillWorker.Run(ctx); close(vecBackfillStopped) }()
+	computeReconcileStopped := make(chan struct{})
+	go func() { fnHostSvc.RunComputeModuleReconciler(ctx, 30*time.Second); close(computeReconcileStopped) }()
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -330,6 +358,10 @@ func main() {
 	}
 	select {
 	case <-vecBackfillStopped:
+	case <-shutCtx.Done():
+	}
+	select {
+	case <-computeReconcileStopped:
 	case <-shutCtx.Done():
 	}
 	slog.Info("oms stopped")

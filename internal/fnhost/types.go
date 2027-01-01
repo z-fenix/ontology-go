@@ -49,15 +49,20 @@ const (
 
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedByValue = "ontology-fnhost"
+
+	// ComputeTokenMountDir is the read-only directory where managed Compute Modules receive their auto-rotated 15m JWT.
+	ComputeTokenMountDir  = "/var/run/ontology"
+	ComputeTokenMountPath = "/var/run/ontology/token"
 )
 
 var (
 	validVersionRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	validEnvKeyRe  = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 
-	ErrPackageNotFound = errors.New("function package not found")
-	ErrReleaseNotFound = errors.New("function release not found")
-	ErrNoLogsForDriver = errors.New("container logs are only available for DOCKER- or KUBERNETES-hosted releases")
+	ErrPackageNotFound       = errors.New("function package not found")
+	ErrReleaseNotFound       = errors.New("function release not found")
+	ErrComputeModuleNotFound = errors.New("compute module not found")
+	ErrNoLogsForDriver       = errors.New("container logs are only available for DOCKER- or KUBERNETES-hosted releases")
 )
 
 // DiscoveredFunction describes one function advertised by a runtime's GET /functions manifest.
@@ -193,21 +198,30 @@ type RoutingEntry struct {
 
 // DeploySpec carries the validated immutable container/external parameters passed to a HostDriver.
 type DeploySpec struct {
-	OrgID          string
-	Ontology       string
-	RuntimeName    string
-	ReleaseID      string
-	Version        string
-	ImageRef       string
-	ExternalURL    string
-	ContainerPort  int
-	Replicas       int
-	CPUMillicores  int
-	MemoryMB       int
-	PIDsLimit      int
-	MaxConcurrency int
-	BearerToken    string
-	Env            map[string]string
+	OrgID            string
+	Ontology         string
+	RuntimeName      string
+	ReleaseID        string
+	Version          string
+	ImageRef         string
+	ExternalURL      string
+	ContainerPort    int
+	Replicas         int
+	CPUMillicores    int
+	MemoryMB         int
+	PIDsLimit        int
+	MaxConcurrency   int
+	BearerToken      string
+	Env              map[string]string
+	IsComputeModule  bool
+	TokenFileContent string
+	HealthPath       string
+}
+
+// TokenFileUpdater is optionally implemented by HostDrivers capable of hot-rotating
+// the mounted short-lived JWT file inside running containers/pods without restarts.
+type TokenFileUpdater interface {
+	UpdateTokenFile(ctx context.Context, containerIDs []string, token string) error
 }
 
 // DeployOutcome reports the live endpoints, container IDs, and resolved image digest created by a driver.

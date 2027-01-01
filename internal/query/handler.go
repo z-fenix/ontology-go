@@ -209,6 +209,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
 		r.Post("/restricted-views/simulate", wrap(h.simulateRestrictedView))
 		r.Post("/security/explain", wrap(h.explainObjectSecurity))
+		r.Route("/event-subscriptions/{name}", func(r chi.Router) {
+			r.Get("/stream", wrap(h.streamEventSubscription))
+			r.Post("/pull", wrap(h.pullEventSubscription))
+			r.Post("/ack", wrap(h.ackEventSubscription))
+		})
 	})
 	return r
 }

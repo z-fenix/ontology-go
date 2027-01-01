@@ -236,7 +236,7 @@ WHERE org_id = $1 AND started_at >= $2 AND ($3 = '' OR pipeline_id = $3 OR pipel
 		}
 
 	case FinOpsMetricComputeSeconds:
-		var pipeMs float64
+		var pipeMs, moduleSec float64
 		switch b.ScopeKind {
 		case FinOpsScopeOrganization:
 			if err := tx.QueryRow(ctx, `
@@ -245,11 +245,37 @@ FROM pipeline.run
 WHERE org_id = $1 AND started_at >= $2`, orgID, since).Scan(&pipeMs); err != nil {
 				return 0, err
 			}
+			if err := tx.QueryRow(ctx, `
+SELECT COALESCE(SUM(
+  accumulated_compute_seconds +
+  CASE
+    WHEN status IN ('RUNNING', 'DEGRADED') AND last_accounted_at IS NOT NULL
+    THEN GREATEST(0, EXTRACT(EPOCH FROM (now() - last_accounted_at))) * GREATEST(desired_replicas, 1)
+    ELSE 0
+  END
+), 0)::double precision
+FROM oms.compute_module
+WHERE org_id = $1 AND (updated_at >= $2 OR status IN ('RUNNING', 'DEGRADED'))`, orgID, since).Scan(&moduleSec); err != nil {
+				return 0, err
+			}
 		case FinOpsScopeOntology:
 			if err := tx.QueryRow(ctx, `
 SELECT COALESCE(SUM(duration_ms), 0)::double precision
 FROM pipeline.run
 WHERE org_id = $1 AND started_at >= $2 AND ($3 = '' OR ontology = $3)`, orgID, since, scopeID).Scan(&pipeMs); err != nil {
+				return 0, err
+			}
+			if err := tx.QueryRow(ctx, `
+SELECT COALESCE(SUM(
+  accumulated_compute_seconds +
+  CASE
+    WHEN status IN ('RUNNING', 'DEGRADED') AND last_accounted_at IS NOT NULL
+    THEN GREATEST(0, EXTRACT(EPOCH FROM (now() - last_accounted_at))) * GREATEST(desired_replicas, 1)
+    ELSE 0
+  END
+), 0)::double precision
+FROM oms.compute_module
+WHERE org_id = $1 AND ($3 = '' OR ontology = $3) AND (updated_at >= $2 OR status IN ('RUNNING', 'DEGRADED'))`, orgID, since, scopeID).Scan(&moduleSec); err != nil {
 				return 0, err
 			}
 		case FinOpsScopePipeline:
@@ -260,7 +286,7 @@ WHERE org_id = $1 AND started_at >= $2 AND ($3 = '' OR pipeline_id = $3 OR pipel
 				return 0, err
 			}
 		}
-		return roundFinOps(pipeMs / 1000.0), nil
+		return roundFinOps(pipeMs/1000.0 + moduleSec), nil
 	}
 	return 0, nil
 }
@@ -349,6 +375,73 @@ WHERE org_id = $1
 					"metric":     b.Metric,
 					"used":       used,
 					"limit":      effLimit,
+				})
+			}
+		}
+		return nil
+	})
+}
+
+// CheckComputeFinOpsHardCap verifies that no enabled HARD_CAP COMPUTE_SECONDS budget for
+// the organization or ontology has reached its effective limit before starting or scaling a Compute Module.
+func CheckComputeFinOpsHardCap(ctx context.Context, pool *pgxpool.Pool, ontology, moduleName string) error {
+	if pool == nil {
+		return nil
+	}
+	orgID := tenant.OrgFrom(ctx)
+	now := time.Now().UTC()
+	return tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, name, scope_kind, scope_id, period, metric, limit_value, warn_percent,
+       enforcement_mode, enabled, override_limit_value, override_expires_at, override_justification, override_by,
+       created_by, created_at, updated_at
+FROM ops.finops_budget
+WHERE org_id = $1
+  AND enabled = true
+  AND enforcement_mode = 'HARD_CAP'
+  AND metric = 'COMPUTE_SECONDS'
+  AND (
+    scope_kind = 'ORGANIZATION'
+    OR (scope_kind = 'ONTOLOGY' AND (scope_id = '*' OR scope_id = $2))
+  )`, orgID, ontology)
+		if err != nil {
+			return err
+		}
+		var budgets []FinOpsBudget
+		for rows.Next() {
+			b, serr := scanFinOpsBudget(rows)
+			if serr != nil {
+				rows.Close()
+				return serr
+			}
+			budgets = append(budgets, *b)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for i := range budgets {
+			b := &budgets[i]
+			since, periodKey := finOpsPeriodWindow(b.Period, now)
+			used, merr := measureFinOpsUsageTx(ctx, tx, orgID, b, since)
+			if merr != nil {
+				return merr
+			}
+			effLimit, _ := b.computeEffective(now)
+			if effLimit > 0 && used >= effLimit {
+				return apperr.New(http.StatusTooManyRequests, "FINOPS_BUDGET_EXCEEDED",
+					"FinOps HARD_CAP budget %q (%s %s) exceeded for compute module %q: used %.4g >= limit %.4g",
+					b.Name, b.Period, b.Metric, moduleName, used, effLimit).WithDetails(map[string]any{
+					"budgetId":   b.ID,
+					"budgetName": b.Name,
+					"scopeKind":  b.ScopeKind,
+					"scopeId":    b.ScopeID,
+					"period":     b.Period,
+					"periodKey":  periodKey,
+					"metric":     b.Metric,
+					"used":       used,
+					"limit":      effLimit,
+					"moduleName": moduleName,
 				})
 			}
 		}

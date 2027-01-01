@@ -133,7 +133,15 @@ func DryRun(ctx context.Context, ont *spec.CompiledOntology, at *spec.Automation
 	d := newDryRun(ont, at, viewer)
 	d.objects = objects
 	if at.Trigger.Schedule != nil {
-		return d.schedule()
+		return d.schedule(ctx)
+	}
+	if at.Trigger.PlatformEvent != nil {
+		pe := at.Trigger.PlatformEvent
+		d.res.EvaluatedCount = 0
+		d.res.MatchedCount = 0
+		d.res.WouldTrigger = at.Enabled
+		d.res.Summary = fmt.Sprintf("Platform event trigger active for kinds %v (minSeverity=%s)", pe.Kinds, pe.MinSeverity)
+		return d.res, nil
 	}
 	types := TriggerObjectTypesOf(ont, at)
 	d.res.ExcludedObjectTypes = types.Excluded
@@ -180,7 +188,7 @@ func newDryRun(ont *spec.CompiledOntology, at *spec.AutomationType, viewer Objec
 
 func dryRunFailed(err error) error { return apperr.BadRequest("DRY_RUN_FAILED", "%v", err) }
 
-func (d *dryRun) schedule() (*DryRunResult, error) {
+func (d *dryRun) schedule(ctx context.Context) (*DryRunResult, error) {
 	tr := d.at.Trigger.Schedule
 	sched, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(tr.Cron)
 	if err != nil {
@@ -198,6 +206,34 @@ func (d *dryRun) schedule() (*DryRunResult, error) {
 		d.res.NextFireTimes = append(d.res.NextFireTimes, cur.UTC())
 	}
 	next := d.res.NextFireTimes[0].Format(time.RFC3339)
+	if tr.ObjectSet != nil && d.objects != nil {
+		objs, rerr := resolveScheduledObjects(ctx, d.objects.Pool(), d.objects, d.ont, d.at)
+		if rerr != nil {
+			return nil, dryRunFailed(rerr)
+		}
+		d.res.EvaluatedCount = len(objs)
+		d.res.MatchedCount = len(objs)
+		d.res.WouldTrigger = d.at.Enabled && len(objs) > 0
+		for _, o := range objs {
+			if len(d.res.Matches) >= maxDryRunMatches {
+				break
+			}
+			vars := scheduleVars(time.Now())
+			for k, v := range eventVars(Event{ObjectType: o.Ref.Type, PK: o.Ref.PK, Op: "SCHEDULE", Object: o.Props}) {
+				vars[k] = v
+			}
+			params, _ := renderParams(d.at.Action.Parameters, vars)
+			d.res.Matches = append(d.res.Matches, DryRunMatch{
+				ObjectType:     o.Ref.Type,
+				PK:             o.Ref.PK,
+				RenderedParams: params,
+				Note:           fmt.Sprintf("Scheduled %s sweep next fire at %s", tr.ExecutionMode, next),
+			})
+		}
+		d.res.Summary = fmt.Sprintf("Scheduled %s ObjectSet sweep (%q) matched %d objects; next trigger at %s",
+			tr.ExecutionMode, tr.Cron, len(objs), next)
+		return d.res, nil
+	}
 	params, _ := renderParams(d.at.Action.Parameters, scheduleVars(time.Now()))
 	d.res.EvaluatedCount, d.res.MatchedCount = 1, 1
 	d.res.WouldTrigger = d.at.Enabled

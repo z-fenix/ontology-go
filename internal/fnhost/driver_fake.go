@@ -16,6 +16,7 @@ type FakeDriver struct {
 	LogsByContainer  map[string]string
 	DeployedSpecs    []DeploySpec
 	StoppedIDs       []string
+	RotatedTokens    map[string][]string
 	nextID           int
 }
 
@@ -28,6 +29,7 @@ func NewFakeDriver(kind string) *FakeDriver {
 		kind:             kind,
 		EndpointsByImage: map[string][]string{},
 		LogsByContainer:  map[string]string{},
+		RotatedTokens:    map[string][]string{},
 	}
 }
 
@@ -61,6 +63,12 @@ func (f *FakeDriver) Deploy(_ context.Context, spec DeploySpec) (DeployOutcome, 
 		if _, ok := f.LogsByContainer[cid]; !ok {
 			f.LogsByContainer[cid] = fmt.Sprintf("fake container %s (%s %s) started\n", cid, spec.RuntimeName, spec.Version)
 		}
+		if spec.TokenFileContent != "" {
+			if f.RotatedTokens == nil {
+				f.RotatedTokens = map[string][]string{}
+			}
+			f.RotatedTokens[cid] = append(f.RotatedTokens[cid], spec.TokenFileContent)
+		}
 	}
 	return DeployOutcome{
 		ImageDigest:  "sha256:fake-" + spec.Version,
@@ -91,4 +99,16 @@ func (f *FakeDriver) InspectHealth(_ context.Context, containerIDs []string) (st
 		return "STOPPED", nil
 	}
 	return "HEALTHY", nil
+}
+
+func (f *FakeDriver) UpdateTokenFile(_ context.Context, containerIDs []string, token string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.RotatedTokens == nil {
+		f.RotatedTokens = map[string][]string{}
+	}
+	for _, cid := range containerIDs {
+		f.RotatedTokens[cid] = append(f.RotatedTokens[cid], token)
+	}
+	return nil
 }

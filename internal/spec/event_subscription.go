@@ -25,10 +25,17 @@ type EventSubscriptionKafkaTarget struct {
 	KeyField  string `yaml:"keyField,omitempty" json:"keyField,omitempty"`
 }
 
-// EventSubscriptionTarget selects exactly one delivery target: a fixed-URL webhook or a Kafka connector topic.
+// EventSubscriptionStreamTarget declares an inbound CloudEvents 1.0 SSE / Pull-Ack consumer stream.
+type EventSubscriptionStreamTarget struct {
+	Enabled        bool `yaml:"enabled" json:"enabled"`
+	RetentionHours int  `yaml:"retentionHours,omitempty" json:"retentionHours,omitempty"`
+}
+
+// EventSubscriptionTarget selects exactly one delivery target: a fixed-URL webhook, a Kafka connector topic, or an inbound stream.
 type EventSubscriptionTarget struct {
-	Webhook string                        `yaml:"webhook,omitempty" json:"webhook,omitempty"`
-	Kafka   *EventSubscriptionKafkaTarget `yaml:"kafka,omitempty" json:"kafka,omitempty"`
+	Webhook string                         `yaml:"webhook,omitempty" json:"webhook,omitempty"`
+	Kafka   *EventSubscriptionKafkaTarget  `yaml:"kafka,omitempty" json:"kafka,omitempty"`
+	Stream  *EventSubscriptionStreamTarget `yaml:"stream,omitempty" json:"stream,omitempty"`
 }
 
 // EventSubscription declares a governed, security-trimmed real-time event stream evaluated under
@@ -140,18 +147,32 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 	}
 
 	if tn := fieldNode(n, "target"); tn != nil {
-		c.checkKeys(f, tn, p+".target", "webhook", "kafka")
+		c.checkKeys(f, tn, p+".target", "webhook", "kafka", "stream")
 		if kn := fieldNode(tn, "kafka"); kn != nil {
 			c.checkKeys(f, kn, p+".target.kafka", "connector", "topic", "keyField")
+		}
+		if sn := fieldNode(tn, "stream"); sn != nil {
+			c.checkKeys(f, sn, p+".target.stream", "enabled", "retentionHours")
 		}
 	}
 	webhookName := strings.TrimSpace(r.Target.Webhook)
 	hasWebhook := webhookName != ""
 	hasKafka := r.Target.Kafka != nil
+	hasStream := r.Target.Stream != nil
+	targetCount := 0
+	if hasWebhook {
+		targetCount++
+	}
+	if hasKafka {
+		targetCount++
+	}
+	if hasStream {
+		targetCount++
+	}
 	switch {
-	case hasWebhook == hasKafka:
+	case targetCount != 1:
 		c.errf("ES001", fieldPos(f, n, "target"), p+".target",
-			"eventSubscription %q target must specify exactly one of webhook or kafka", r.APIName)
+			"eventSubscription %q target must specify exactly one of webhook, kafka, or stream", r.APIName)
 	case hasWebhook:
 		wh := c.out.Webhooks[webhookName]
 		if wh == nil {
@@ -189,6 +210,16 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 				c.errf("ES001", fieldPos(f, n, "target"), p+".target.kafka.keyField",
 					"eventSubscription %q kafka keyField %s.%s cannot be a cipher, vector, or function-derived property", r.APIName, ot.APIName, kf)
 			}
+		}
+	case hasStream:
+		st := r.Target.Stream
+		if !st.Enabled {
+			c.errf("ES001", fieldPos(f, n, "target"), p+".target.stream.enabled",
+				"eventSubscription %q stream target requires enabled: true", r.APIName)
+		}
+		if st.RetentionHours < 0 || st.RetentionHours > 8760 {
+			c.errf("ES001", fieldPos(f, n, "target"), p+".target.stream.retentionHours",
+				"eventSubscription %q stream target retentionHours must be between 1 and 8760; got %d", r.APIName, st.RetentionHours)
 		}
 	}
 
@@ -231,6 +262,15 @@ func (c *compiler) compileEventSubscription(l located[rawEventSubscription]) {
 			Connector: strings.TrimSpace(r.Target.Kafka.Connector),
 			Topic:     topic,
 			KeyField:  strings.TrimSpace(r.Target.Kafka.KeyField),
+		}
+	} else if hasStream {
+		retHours := r.Target.Stream.RetentionHours
+		if retHours <= 0 {
+			retHours = 168
+		}
+		target.Stream = &EventSubscriptionStreamTarget{
+			Enabled:        r.Target.Stream.Enabled,
+			RetentionHours: retHours,
 		}
 	}
 

@@ -180,7 +180,7 @@ func (e *Engine) FlushOntology(ctx context.Context, ont *spec.CompiledOntology) 
 	var errs []error
 	for _, name := range names {
 		sub := ont.EventSubscriptions[name]
-		if sub == nil || !sub.Enabled {
+		if sub == nil || !sub.Enabled || sub.Target.Stream != nil {
 			continue
 		}
 		subRes, err := e.flushSubscription(ctx, ont, sub)
@@ -681,6 +681,7 @@ func ListSubscriptionStatuses(ctx context.Context, pool *pgxpool.Pool, ont *spec
 	orgID := tenant.OrgFrom(ctx)
 	latestByAgg := map[string]int64{}
 	cursorsBySub := map[string][]SubscriptionPartitionCursor{}
+	streamCursorsBySub := map[string][]ConsumerCursor{}
 	pendingDLQBySub := map[string]int64{}
 
 	if pool != nil {
@@ -747,7 +748,29 @@ GROUP BY subscription_name`, orgID, ont.APIName)
 				pendingDLQBySub[subName] = cnt
 			}
 			drows.Close()
-			return drows.Err()
+			if err := drows.Err(); err != nil {
+				return err
+			}
+
+			srows, err := tx.Query(ctx, `
+SELECT org_id, ontology, subscription_name, consumer_group, last_outbox_id, acked_by, delivered_count, updated_at
+FROM eventsub.consumer_cursor
+WHERE org_id = $1 AND ontology = $2
+ORDER BY subscription_name, consumer_group`, orgID, ont.APIName)
+			if err != nil {
+				return err
+			}
+			for srows.Next() {
+				var cc ConsumerCursor
+				if err := srows.Scan(&cc.OrgID, &cc.Ontology, &cc.SubscriptionName, &cc.ConsumerGroup,
+					&cc.LastOutboxID, &cc.AckedBy, &cc.DeliveredCount, &cc.UpdatedAt); err != nil {
+					srows.Close()
+					return err
+				}
+				streamCursorsBySub[cc.SubscriptionName] = append(streamCursorsBySub[cc.SubscriptionName], cc)
+			}
+			srows.Close()
+			return srows.Err()
 		})
 		if err != nil {
 			return nil, err
@@ -769,18 +792,30 @@ GROUP BY subscription_name`, orgID, ont.APIName)
 		if sub.Target.Kafka != nil {
 			targetKind = "kafka"
 			targetRef = sub.Target.Kafka.Connector + "/" + sub.Target.Kafka.Topic
+		} else if sub.Target.Stream != nil {
+			targetKind = "stream"
+			targetRef = fmt.Sprintf("/api/v1/ontologies/%s/event-subscriptions/%s/stream", ont.APIName, sub.APIName)
 		}
 		cursors := cursorsBySub[name]
 		var minOutbox, delivered, dropped int64
 		var lastErr string
-		for i, c := range cursors {
-			if i == 0 || c.LastOutboxID < minOutbox {
-				minOutbox = c.LastOutboxID
+		if targetKind == "stream" {
+			for i, sc := range streamCursorsBySub[name] {
+				if i == 0 || sc.LastOutboxID < minOutbox {
+					minOutbox = sc.LastOutboxID
+				}
+				delivered += sc.DeliveredCount
 			}
-			delivered += c.DeliveredCount
-			dropped += c.DroppedCount
-			if c.LastError != "" {
-				lastErr = c.LastError
+		} else {
+			for i, c := range cursors {
+				if i == 0 || c.LastOutboxID < minOutbox {
+					minOutbox = c.LastOutboxID
+				}
+				delivered += c.DeliveredCount
+				dropped += c.DroppedCount
+				if c.LastError != "" {
+					lastErr = c.LastError
+				}
 			}
 		}
 		var subLatest int64

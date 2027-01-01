@@ -146,6 +146,9 @@ func (p *Platform) Check(ctx context.Context) (*Report, error) {
 	if err := p.checkExpiredGrants(ctx, r, orgs); err != nil {
 		return nil, fmt.Errorf("expired grants: %w", err)
 	}
+	if err := p.checkComputeModules(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("compute modules: %w", err)
+	}
 	return r, nil
 }
 
@@ -797,6 +800,51 @@ AND object_pk = $4 AND fga_user = $5 AND relation = $6 AND fga_object = $7`, org
 		return n, err
 	}
 	return n, flush()
+}
+
+// checkComputeModules verifies that every RUNNING or DEGRADED Compute Module in a restored
+// database still references an ACTIVE SERVICE principal granted to its ontology.
+func (p *Platform) checkComputeModules(ctx context.Context, r *Report, orgs []string) error {
+	var hasTable bool
+	if err := p.DB.QueryRow(ctx, `SELECT to_regclass('oms.compute_module') IS NOT NULL AND to_regclass('iam.service_principal_grant') IS NOT NULL`).Scan(&hasTable); err != nil || !hasTable {
+		return err
+	}
+	for _, org := range orgs {
+		orgCtx := tenant.WithOrg(ctx, org)
+		if err := tenant.WithReadTx(orgCtx, p.DB, func(tx pgx.Tx) error {
+			rows, err := tx.Query(orgCtx, `
+SELECT cm.ontology, cm.module_name, cm.principal_id
+FROM oms.compute_module cm
+WHERE cm.org_id = $1
+  AND cm.status IN ('RUNNING', 'DEGRADED')
+  AND NOT EXISTS (
+    SELECT 1
+    FROM iam."user" u
+    JOIN iam.service_principal_grant g
+      ON g.org_id = u.org_id AND g.principal_id = u.id AND g.ontology = cm.ontology
+    WHERE u.org_id = cm.org_id
+      AND u.kind = 'SERVICE'
+      AND u.status = 'ACTIVE'
+      AND (u.id = cm.principal_id OR u.username = cm.principal_id)
+  )
+ORDER BY cm.ontology, cm.module_name`, org)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var ont, mod, pid string
+				if err := rows.Scan(&ont, &mod, &pid); err != nil {
+					return err
+				}
+				r.problem("compute module %s/%s (org %s) references inactive or ungranted service principal %q", ont, mod, org, pid)
+			}
+			return rows.Err()
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // doubtIAM is doubt for what iam-service has on record. It settles such records within seconds.

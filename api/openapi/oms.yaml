@@ -2118,6 +2118,191 @@ paths:
       responses:
         '200':
           description: Container logs text.
+  /api/v1/ontologies/{ont}/compute-modules:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listComputeModules
+      summary: List managed persistent Compute Modules and replica status in an ontology
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Compute module list and available host drivers.
+  /api/v1/ontologies/{ont}/compute-modules/{name}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getComputeModule
+      summary: Get one managed Compute Module, its replicas, short-lived JWT metadata, and audit trail
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Compute module details.
+        '404':
+          description: Compute module not found.
+    put:
+      operationId: upsertComputeModule
+      summary: Create or update a managed persistent Compute Module specification
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Saved Compute Module.
+        '400':
+          description: Invalid specification.
+        '403':
+          description: Principal inactive or not granted to ontology.
+    delete:
+      operationId: deleteComputeModule
+      summary: Stop all replicas and delete a managed Compute Module
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Deleted Compute Module confirmation.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/start:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: startComputeModule
+      summary: Start a Compute Module, enforce FinOps COMPUTE_SECONDS hard caps, and mount a fresh 15-minute JWT
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Running Compute Module.
+        '403':
+          description: Bound service principal revoked or ungranted.
+        '429':
+          description: FinOps COMPUTE_SECONDS hard cap exceeded.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/stop:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: stopComputeModule
+      summary: Stop all running replicas of a Compute Module and accrue compute seconds
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Stopped Compute Module.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/scale:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: scaleComputeModule
+      summary: Scale desired replicas (0..16) of a Compute Module
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Scaled Compute Module.
+        '429':
+          description: FinOps COMPUTE_SECONDS hard cap exceeded.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/restart:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: restartComputeModule
+      summary: Restart a Compute Module with freshly minted 15-minute credentials
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Restarted Compute Module.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/rotate-token:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: rotateComputeModuleToken
+      summary: Immediately hot-rotate the 15-minute RS256 JWT mounted inside running replicas
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Compute Module with updated token expiry.
+        '403':
+          description: Bound service principal revoked; replicas stopped immediately.
+  /api/v1/ontologies/{ont}/compute-modules/{name}/logs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getComputeModuleLogs
+      summary: Retrieve recent stdout/stderr logs from a Compute Module's replicas
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Container logs text.
   /api/v1/ontologies/{ont}/studio/audit:
     parameters:
     - name: ont

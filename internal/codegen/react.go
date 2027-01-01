@@ -1527,6 +1527,80 @@ export function useReportRender(
 `, hookName, propAccess("client.agents", agName))
 	}
 
+	// Add inbound EventSubscription SSE hook.
+	b.WriteString(`
+export interface EventSubscriptionStreamState {
+  events: CloudEventEnvelope[];
+  lastOutboxId: number | null;
+  connected: boolean;
+  error: Error | null;
+  ack: (lastOutboxId?: number) => Promise<EventSubscriptionConsumerCursor | null>;
+}
+
+/** Subscribes to an inbound EventSubscription CloudEvents 1.0 SSE stream with cursor ack support. */
+export function useEventSubscriptionStream(
+  subscriptionName: string | null | undefined,
+  opts: OntologyHookOptions & { consumerGroup?: string; afterOutboxId?: number } = {},
+): EventSubscriptionStreamState {
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
+  const enabled = (opts.enabled ?? true) && Boolean(subscriptionName);
+  const [events, setEvents] = useState<CloudEventEnvelope[]>([]);
+  const [lastOutboxId, setLastOutboxId] = useState<number | null>(null);
+  const [connected, setConnected] = useState<boolean>(false);
+  const [error, setError] = useState<Error | null>(null);
+  const lastIdRef = useRef<number | null>(null);
+  lastIdRef.current = lastOutboxId;
+
+  useEffect(() => {
+    if (!enabled || !subscriptionName) {
+      setConnected(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    let active = true;
+    setError(null);
+    void (async () => {
+      try {
+        setConnected(true);
+        for await (const ev of client.eventSubscriptions.stream(subscriptionName, {
+          consumerGroup: opts.consumerGroup,
+          afterOutboxId: opts.afterOutboxId,
+          signal: ctrl.signal,
+        })) {
+          if (!active) break;
+          setEvents((prev) => [...prev.slice(-199), ev]);
+          if (typeof ev.outboxId === "number") setLastOutboxId(ev.outboxId);
+        }
+      } catch (e) {
+        if (!active || ctrl.signal.aborted) return;
+        setError(e instanceof Error ? e : new Error(String(e)));
+      } finally {
+        if (active) setConnected(false);
+      }
+    })();
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [client, subscriptionName, enabled, opts.consumerGroup, opts.afterOutboxId]);
+
+  const ack = useCallback(
+    async (explicitId?: number): Promise<EventSubscriptionConsumerCursor | null> => {
+      const target = explicitId ?? lastIdRef.current;
+      if (!subscriptionName || target === null || target === undefined) return null;
+      return client.eventSubscriptions.ack(subscriptionName, {
+        consumerGroup: opts.consumerGroup,
+        lastOutboxId: target,
+        deliveredCount: events.length,
+      });
+    },
+    [client, subscriptionName, opts.consumerGroup, events.length],
+  );
+
+  return { events, lastOutboxId, connected, error, ack };
+}
+`)
+
 	return b.Bytes(), nil
 }
 
@@ -1540,10 +1614,12 @@ func writeReactClientImports(b *bytes.Buffer, ont *spec.CompiledOntology, import
 		"BatchApplyOptions",
 		"CipherDecryptResult",
 		"ClientOptions",
+		"CloudEventEnvelope",
 		"ComposeScenariosRequest",
 		"ComposeScenariosResult",
 		"DuplicateCandidateListOptions",
 		"DuplicateCandidateListResult",
+		"EventSubscriptionConsumerCursor",
 		"GenerateDossiersRequest",
 		"GenerateDossiersResult",
 		"HeterogeneousBatchResult",

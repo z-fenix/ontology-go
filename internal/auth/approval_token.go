@@ -91,6 +91,73 @@ func (t *RequesterTokens) AutomationHeader(ctx context.Context, ontology, automa
 	return t.issue(ctx, "token of the automation", "/api/v1/iam/automation-token", map[string]string{"ontology": ontology, "automation": automation})
 }
 
+// ErrNoComputeModuleTokens means managed compute modules require the built-in IAM service (ONTO_IAM_URL + ONTO_IAM_SERVICE_TOKEN).
+var ErrNoComputeModuleTokens = errors.New("compute modules require built-in IAM token issuance (ONTO_IAM_URL and ONTO_IAM_SERVICE_TOKEN)")
+
+// ComputeModuleToken requests a short-lived 15-minute RS256 JWT for a managed Compute Module bound to principalID.
+// When IAM refuses issuance with HTTP 403 (inactive principal, revoked ontology grant, or suspended org), revoked=true is returned.
+func (t *RequesterTokens) ComputeModuleToken(ctx context.Context, ontology, principalID, moduleName string) (token string, expiresAt time.Time, revoked bool, err error) {
+	if t == nil || t.IAMURL == "" || t.ServiceToken == "" {
+		return "", time.Time{}, false, ErrNoComputeModuleTokens
+	}
+	payload := map[string]string{
+		"orgId":       tenant.OrgFrom(ctx),
+		"ontology":    ontology,
+		"principalId": principalID,
+		"moduleName":  moduleName,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.IAMURL+"/api/v1/iam/compute-module-token", bytes.NewReader(body))
+	if err != nil {
+		return "", time.Time{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+t.ServiceToken)
+	cli := t.HTTP
+	if cli == nil {
+		cli = &http.Client{Timeout: 5 * time.Second}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", time.Time{}, false, fmt.Errorf("compute module token: %w", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+		ErrorCode   string `json:"errorCode"`
+		Message     string `json:"message"`
+	}
+	decErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
+	if resp.StatusCode == http.StatusForbidden {
+		msg := out.Message
+		if out.ErrorCode != "" {
+			msg = out.ErrorCode + ": " + msg
+		}
+		return "", time.Time{}, true, fmt.Errorf("%w: %s", ErrRequesterRefused, msg)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", time.Time{}, false, fmt.Errorf("compute module token: HTTP %d %s", resp.StatusCode, out.Message)
+	}
+	if decErr != nil || out.AccessToken == "" {
+		return "", time.Time{}, false, fmt.Errorf("compute module token: unreadable response (%v)", decErr)
+	}
+	ttl := time.Duration(out.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	exp := time.Now().UTC().Add(ttl)
+	if claims, ok := unverifiedClaims(out.AccessToken); ok {
+		if rawExp, ok := claims["exp"].(float64); ok && rawExp > 0 {
+			exp = time.Unix(int64(rawExp), 0).UTC()
+		}
+	}
+	return out.AccessToken, exp, false, nil
+}
+
 // issue asks iam-service for a token in ctx's organization; what names the token in errors.
 func (t *RequesterTokens) issue(ctx context.Context, what, path string, request map[string]string) (string, error) {
 	request["orgId"] = tenant.OrgFrom(ctx)

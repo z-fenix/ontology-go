@@ -174,6 +174,13 @@ func (c *compiler) checkAutomationPurposeBinding(f string, n *yaml.Node, p strin
 		addOT(gf.ObjectType)
 		addOT(gf.ZoneObjectType)
 	}
+	if sc := at.Trigger.Schedule; sc != nil && sc.ObjectSet != nil {
+		addOT(sc.ObjectSet.ObjectType)
+		addIface(sc.ObjectSet.InterfaceType)
+	}
+	if pe := at.Trigger.PlatformEvent; pe != nil && pe.ObjectType != "" {
+		addOT(pe.ObjectType)
+	}
 	if at.Action.Type != "" {
 		addAction(at.Action.Type)
 	}

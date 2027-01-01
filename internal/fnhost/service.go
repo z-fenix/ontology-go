@@ -24,32 +24,54 @@ type CompiledOntologyLoader func(ctx context.Context, ontology, branch string) (
 // SecretResolver resolves vault:// secret references for container env injection or legacy tokens.
 type SecretResolver func(ctx context.Context, ref string) (string, error)
 
+// ComputeTokenIssuer mints a short-lived 15-minute RS256 JWT for a Compute Module's bound SERVICE principal.
+// When IAM denies issuance due to revoked/inactive principal or removed ontology grant, revoked=true is returned.
+type ComputeTokenIssuer func(ctx context.Context, ontology, principalID, moduleName string) (token string, expiresAt time.Time, revoked bool, err error)
+
+// ComputeFinOpsChecker checks whether starting or scaling a Compute Module violates any HARD_CAP COMPUTE_SECONDS FinOps budget.
+type ComputeFinOpsChecker func(ctx context.Context, ontology, moduleName string) error
+
+// ComputePrincipalChecker optionally validates that principalID is an active SERVICE account granted to ontology.
+type ComputePrincipalChecker func(ctx context.Context, ontology, principalID string) error
+
 // Service coordinates function packages, container/external deployment, contract validation gates,
-// canary rollouts, warm standby retention, instant/automatic rollback, and internal routing snapshots.
+// canary rollouts, warm standby retention, instant/automatic rollback, persistent Compute Modules,
+// and internal routing snapshots.
 type Service struct {
-	store           *Store
-	drivers         map[string]HostDriver
-	cipher          *TokenCipher
-	compiledLoader  CompiledOntologyLoader
-	secretResolver  SecretResolver
-	httpClient      *http.Client
-	probeTimeout    time.Duration
-	probeInterval   time.Duration
-	allowedPrefixes []string
+	store                   *Store
+	drivers                 map[string]HostDriver
+	cipher                  *TokenCipher
+	compiledLoader          CompiledOntologyLoader
+	secretResolver          SecretResolver
+	computeTokenIssuer      ComputeTokenIssuer
+	computeFinOpsChecker    ComputeFinOpsChecker
+	computePrincipalChecker ComputePrincipalChecker
+	computeTokenRotateEvery time.Duration
+	computeTokenRotateLead  time.Duration
+	httpClient              *http.Client
+	probeTimeout            time.Duration
+	probeInterval           time.Duration
+	allowedPrefixes         []string
+	nowFn                   func() time.Time
 }
 
 // ServiceOptions configures a Service instance.
 type ServiceOptions struct {
-	Store            *Store
-	DockerDriver     HostDriver
-	KubernetesDriver HostDriver
-	ExternalDriver   HostDriver
-	Cipher           *TokenCipher
-	CompiledLoader   CompiledOntologyLoader
-	SecretResolver   SecretResolver
-	ProbeTimeout     time.Duration
-	ProbeInterval    time.Duration
-	AllowedPrefixes  []string
+	Store                   *Store
+	DockerDriver            HostDriver
+	KubernetesDriver        HostDriver
+	ExternalDriver          HostDriver
+	Cipher                  *TokenCipher
+	CompiledLoader          CompiledOntologyLoader
+	SecretResolver          SecretResolver
+	ComputeTokenIssuer      ComputeTokenIssuer
+	ComputeFinOpsChecker    ComputeFinOpsChecker
+	ComputePrincipalChecker ComputePrincipalChecker
+	ComputeTokenRotateEvery time.Duration
+	ComputeTokenRotateLead  time.Duration
+	ProbeTimeout            time.Duration
+	ProbeInterval           time.Duration
+	AllowedPrefixes         []string
 }
 
 // NewService constructs the function hosting control-plane service.
@@ -74,16 +96,30 @@ func NewService(opts ServiceOptions) *Service {
 	if probeInterval <= 0 {
 		probeInterval = 250 * time.Millisecond
 	}
+	rotateEvery := opts.ComputeTokenRotateEvery
+	if rotateEvery <= 0 {
+		rotateEvery = 10 * time.Minute
+	}
+	rotateLead := opts.ComputeTokenRotateLead
+	if rotateLead <= 0 {
+		rotateLead = 5 * time.Minute
+	}
 	return &Service{
-		store:           opts.Store,
-		drivers:         drivers,
-		cipher:          opts.Cipher,
-		compiledLoader:  opts.CompiledLoader,
-		secretResolver:  opts.SecretResolver,
-		httpClient:      &http.Client{Timeout: 5 * time.Second},
-		probeTimeout:    probeTimeout,
-		probeInterval:   probeInterval,
-		allowedPrefixes: opts.AllowedPrefixes,
+		store:                   opts.Store,
+		drivers:                 drivers,
+		cipher:                  opts.Cipher,
+		compiledLoader:          opts.CompiledLoader,
+		secretResolver:          opts.SecretResolver,
+		computeTokenIssuer:      opts.ComputeTokenIssuer,
+		computeFinOpsChecker:    opts.ComputeFinOpsChecker,
+		computePrincipalChecker: opts.ComputePrincipalChecker,
+		computeTokenRotateEvery: rotateEvery,
+		computeTokenRotateLead:  rotateLead,
+		httpClient:              &http.Client{Timeout: 5 * time.Second},
+		probeTimeout:            probeTimeout,
+		probeInterval:           probeInterval,
+		allowedPrefixes:         opts.AllowedPrefixes,
+		nowFn:                   func() time.Time { return time.Now().UTC() },
 	}
 }
 

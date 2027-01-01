@@ -36,6 +36,7 @@ var goRuntimeNames = func() map[string]bool {
 			"ObjectSetDef ObjectSetHandle SavedObjectSet SavedObjectSetListOptions SavedObjectSetsClient WatchEvent WatchOptions " +
 			"CriterionResult LinkEdit EditSummary ActionValidation ActionResult ApplyOptions ScheduleOptions BatchOptions BatchItem " +
 			"BatchRef HeterogeneousBatchStep HeterogeneousBatchItem HeterogeneousBatchResult ReportsClient " +
+			"CloudEventEnvelope EventSubscriptionPullRequest EventSubscriptionPullResponse EventSubscriptionAckRequest EventSubscriptionConsumerCursor EventSubscriptionStreamOptions EventSubscriptionsClient " +
 			"UndoActionOptions UndoActionResult ActionRunsClient " +
 			"CipherDecryptResult CipherClient ScheduledAction ScheduledActionsClient " +
 			"ObjectWritebackSinkStatus ObjectWritebackStatus BatchWritebackStatusResult " +
@@ -270,8 +271,10 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -736,6 +739,9 @@ type Client struct {
 	}
 	b.WriteString(`	Functions       FunctionsClient
 	Actions         ActionsClient
+
+	// EventSubscriptions consumes inbound CloudEvents 1.0 SSE and Pull/Ack streams.
+	EventSubscriptions *EventSubscriptionsClient
 }
 
 func buildClient(t *Transport) *Client {
@@ -756,7 +762,7 @@ func buildClient(t *Transport) *Client {
 		fmt.Fprintf(&b, "\t\t\t%s: &InterfaceSet[%sProperties]{t: t, APIName: %s},\n",
 			ifaceField[iname], ifaceTypeOf[iname], quote(iname))
 	}
-	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tSavedObjectSets: &SavedObjectSetsClient{t: t},\n\t\tTimeSeries: &TimeSeriesClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tActionRuns: &ActionRunsClient{t: t},\n\t\tActionJobs: &ActionJobsClient{t: t},\n\t\tCipher: &CipherClient{t: t},\n\t\tScheduledActions: &ScheduledActionsClient{t: t},\n\t\tSecurity: &SecurityClient{t: t},\n\t\tProcess: &ProcessClient{t: t},\n\t\tEntityResolution: &EntityResolutionClient{t: t},\n\t\tGraph: &GraphClient{t: t},\n\t\tReports: &ReportsClient{t: t},\n")
+	b.WriteString("\t\t},\n\t\tObjectSets: &ObjectSetClient{t: t},\n\t\tSavedObjectSets: &SavedObjectSetsClient{t: t},\n\t\tTimeSeries: &TimeSeriesClient{t: t},\n\t\tScenarios: &ScenarioClient{t: t},\n\t\tApprovals: &ApprovalClient{t: t},\n\t\tAttachments: &AttachmentClient{t: t},\n\t\tActionRuns: &ActionRunsClient{t: t},\n\t\tActionJobs: &ActionJobsClient{t: t},\n\t\tCipher: &CipherClient{t: t},\n\t\tScheduledActions: &ScheduledActionsClient{t: t},\n\t\tSecurity: &SecurityClient{t: t},\n\t\tProcess: &ProcessClient{t: t},\n\t\tEntityResolution: &EntityResolutionClient{t: t},\n\t\tGraph: &GraphClient{t: t},\n\t\tReports: &ReportsClient{t: t},\n\t\tEventSubscriptions: &EventSubscriptionsClient{t: t},\n")
 	if withMedia {
 		b.WriteString("\t\tMediaSets: mediaSets,\n\t\tMedia: mediaSets,\n")
 	}

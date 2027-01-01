@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1725,6 +1726,21 @@ def _error(status: int, body: Any, text: str) -> OntologyError:
     return OntologyError(status, str(d.get("errorCode") or "HTTP_" + str(status)), str(d.get("message") or text), _dict(d.get("details")))
 
 
+def _token_file_provider(path: str) -> Callable[[], str]:
+    """Returns a cached mtime-checked bearer token reader for auto-rotated JWT files."""
+    state: Dict[str, Any] = {"mtime": None, "token": ""}
+
+    def _read() -> str:
+        st = os.stat(path)
+        if state["mtime"] != st.st_mtime_ns or not state["token"]:
+            with open(path, "r", encoding="utf-8") as fh:
+                state["token"] = fh.read().strip()
+            state["mtime"] = st.st_mtime_ns
+        return str(state["token"])
+
+    return _read
+
+
 class Transport:
     """HTTP transport (urllib). token returns an OIDC access token for each request."""
 
@@ -1732,11 +1748,17 @@ class Transport:
                  token: Optional[Callable[[], str]] = None, headers: Optional[Mapping[str, str]] = None,
                  timeout: float = 30.0, scenario_id: Optional[str] = None,
                  branch: Optional[str] = None, agent_url: Optional[str] = None,
-                 client_id: Optional[str] = None, purpose: Optional[str] = None) -> None:
+                 client_id: Optional[str] = None, purpose: Optional[str] = None,
+                 token_file: Optional[str] = None) -> None:
         self.ontology = ontology
         self.query_url = query_url.rstrip("/")
         self.action_url = (action_url or query_url).rstrip("/")
         self.agent_url = (agent_url or query_url).rstrip("/")
+        self.token_file = token_file
+        if token is None:
+            resolved_tf = token_file or os.environ.get("ONTO_COMPUTE_TOKEN_FILE") or os.environ.get("ONTO_TOKEN_FILE")
+            if resolved_tf:
+                token = _token_file_provider(resolved_tf)
         self.token = token
         self.headers: Dict[str, str] = dict(headers or {})
         self.timeout = timeout
@@ -4517,3 +4539,140 @@ class ReportsAPI:
 
     def generate_dossiers(self, report_id: str, req: Mapping[str, Any]) -> JSONObject:
         return self._t.request("query", "POST", "/reports/" + _q(report_id) + "/generate-dossiers", dict(req))
+
+
+@dataclass(frozen=True)
+class CloudEventEnvelope:
+    specversion: str
+    id: str
+    source: str
+    type: str
+    subject: str
+    time: str
+    datacontenttype: str
+    outbox_id: int
+    event_type: str
+    data: JSONObject
+
+
+@dataclass(frozen=True)
+class EventSubscriptionPullResponse:
+    ontology: str
+    subscription: str
+    consumer_group: str
+    start_cursor: int
+    next_cursor: int
+    acked_cursor: int
+    has_more: bool
+    events: List[CloudEventEnvelope]
+
+
+@dataclass(frozen=True)
+class EventSubscriptionConsumerCursor:
+    org_id: str
+    ontology: str
+    subscription_name: str
+    consumer_group: str
+    last_outbox_id: int
+    acked_by: Optional[str]
+    delivered_count: int
+    updated_at: str
+
+
+def _cloud_event_envelope(d: JSONObject) -> CloudEventEnvelope:
+    return CloudEventEnvelope(
+        specversion=str(d.get("specversion", "1.0")),
+        id=str(d.get("id", "")),
+        source=str(d.get("source", "")),
+        type=str(d.get("type", "")),
+        subject=str(d.get("subject", "")),
+        time=str(d.get("time", "")),
+        datacontenttype=str(d.get("datacontenttype", "application/json")),
+        outbox_id=_int(d.get("outboxId")),
+        event_type=str(d.get("eventType", "")),
+        data=_dict(d.get("data")),
+    )
+
+
+class EventSubscriptionsAPI:
+    """Client operations for inbound EventSubscription CloudEvents 1.0 SSE and Pull/Ack consumer streams."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def pull(
+        self,
+        subscription_name: str,
+        *,
+        consumer_group: Optional[str] = None,
+        after_outbox_id: Optional[int] = None,
+        limit: Optional[int] = None,
+    ) -> EventSubscriptionPullResponse:
+        body: JSONObject = {}
+        if consumer_group:
+            body["consumerGroup"] = consumer_group
+        if after_outbox_id is not None:
+            body["afterOutboxId"] = after_outbox_id
+        if limit is not None:
+            body["limit"] = limit
+        d = self._t.request("query", "POST", "/event-subscriptions/" + _q(subscription_name) + "/pull", body)
+        return EventSubscriptionPullResponse(
+            ontology=str(d.get("ontology", "")),
+            subscription=str(d.get("subscription", "")),
+            consumer_group=str(d.get("consumerGroup", "default")),
+            start_cursor=_int(d.get("startCursor")),
+            next_cursor=_int(d.get("nextCursor")),
+            acked_cursor=_int(d.get("ackedCursor")),
+            has_more=bool(d.get("hasMore", False)),
+            events=[_cloud_event_envelope(_dict(x)) for x in _list(d.get("events"))],
+        )
+
+    def ack(
+        self,
+        subscription_name: str,
+        last_outbox_id: int,
+        *,
+        consumer_group: str = "default",
+        delivered_count: int = 0,
+    ) -> EventSubscriptionConsumerCursor:
+        body: JSONObject = {
+            "consumerGroup": consumer_group,
+            "lastOutboxId": last_outbox_id,
+            "deliveredCount": delivered_count,
+        }
+        d = self._t.request("query", "POST", "/event-subscriptions/" + _q(subscription_name) + "/ack", body)
+        return EventSubscriptionConsumerCursor(
+            org_id=str(d.get("orgId", "")),
+            ontology=str(d.get("ontology", "")),
+            subscription_name=str(d.get("subscriptionName", "")),
+            consumer_group=str(d.get("consumerGroup", consumer_group)),
+            last_outbox_id=_int(d.get("lastOutboxId")),
+            acked_by=_str(d.get("ackedBy")),
+            delivered_count=_int(d.get("deliveredCount")),
+            updated_at=str(d.get("updatedAt", "")),
+        )
+
+    def stream(
+        self,
+        subscription_name: str,
+        *,
+        consumer_group: Optional[str] = None,
+        after_outbox_id: Optional[int] = None,
+        last_event_id: Optional[str] = None,
+        once: bool = False,
+    ) -> Iterator[CloudEventEnvelope]:
+        params: List[Tuple[str, str]] = []
+        if consumer_group:
+            params.append(("consumerGroup", consumer_group))
+        if after_outbox_id is not None:
+            params.append(("afterOutboxId", str(after_outbox_id)))
+        if once:
+            params.append(("once", "true"))
+        qs = urllib.parse.urlencode(params)
+        path = "/event-subscriptions/" + _q(subscription_name) + "/stream" + (("?" + qs) if qs else "")
+        hdrs = {"Last-Event-ID": last_event_id} if last_event_id else None
+        for _ev, _eid, data in self._t.stream_sse("query", "GET", path, None, hdrs):
+            try:
+                yield _cloud_event_envelope(_dict(json.loads(data)))
+            except ValueError:
+                continue

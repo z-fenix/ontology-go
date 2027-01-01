@@ -74,6 +74,8 @@ func TriggerKindOf(at *spec.AutomationType) string {
 		return "TIMESERIES"
 	case at.Trigger.Geofence != nil:
 		return "GEOFENCE"
+	case at.Trigger.PlatformEvent != nil:
+		return "PLATFORM_EVENT"
 	default:
 		return "EVENT"
 	}

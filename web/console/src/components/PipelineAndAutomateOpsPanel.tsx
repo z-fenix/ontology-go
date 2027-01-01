@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
+  ackEventSubscription,
   backfillWritebackSink,
   cancelActionJob,
   cancelScheduledAction,
@@ -37,6 +38,7 @@ import {
   listWritebackStatus,
   ownerRows,
   proposeSchemaDrift,
+  pullEventSubscription,
   reconcileWritebackSink,
   replayAutomationDLQ,
   replayEventSubscriptionDLQ,
@@ -60,6 +62,7 @@ import type {
   AutomationRunHistoryEntry,
   AutomationType,
   EventSubscriptionDLQEntry,
+  EventSubscriptionPullResponse,
   EventSubscriptionStatus,
   ExcludedObjectType,
   PipelineConfigSummary,
@@ -120,6 +123,10 @@ function localizedTriggerKind(kind: string, t: (k: string) => string): string {
       return t("automateOps.triggerTimeseries");
     case "GEOFENCE":
       return t("automateOps.triggerGeofence");
+    case "SCHEDULE_OBJECT_SET":
+      return t("automateOps.triggerScheduleObjectSet");
+    case "PLATFORM_EVENT":
+      return t("automateOps.triggerPlatformEvent");
     default:
       return kind;
   }
@@ -157,6 +164,15 @@ function triggerLabel(at: AutomationType, t: TFunction): { kind: string; detail:
     return { kind: "EVENT", detail: `${subject(at.trigger.event)} · ${at.trigger.event.on}` };
   }
   if (at.trigger.schedule) {
+    if (at.trigger.schedule.objectSet) {
+      const target =
+        at.trigger.schedule.objectSet.objectType ||
+        (at.trigger.schedule.objectSet.interfaceType
+          ? t("automateOps.interfaceSubject", { name: at.trigger.schedule.objectSet.interfaceType })
+          : at.trigger.schedule.objectSet.savedObjectSetId || "");
+      const mode = at.trigger.schedule.executionMode || "FOR_EACH_OBJECT";
+      return { kind: "SCHEDULE_OBJECT_SET", detail: `${at.trigger.schedule.cron} · ${target} [${mode}]` };
+    }
     return { kind: "SCHEDULE", detail: at.trigger.schedule.cron };
   }
   if (at.trigger.objectSet) {
@@ -177,6 +193,14 @@ function triggerLabel(at: AutomationType, t: TFunction): { kind: string; detail:
     return {
       kind: "GEOFENCE",
       detail: `${gf.objectType}.${gf.geometryProperty} [${gf.transition}] → ${gf.zoneObjectType}.${gf.zoneGeometryProperty}${buf}`,
+    };
+  }
+  if (at.trigger.platformEvent) {
+    const pe = at.trigger.platformEvent;
+    const sev = pe.minSeverity ? ` · >=${pe.minSeverity}` : "";
+    return {
+      kind: "PLATFORM_EVENT",
+      detail: `${(pe.kinds ?? []).join(", ")}${sev}`,
     };
   }
   return { kind: "EVENT", detail: "" };
@@ -309,8 +333,47 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
   const [driftReports, setDriftReports] = useState<OwnerRows<WritebackDriftReport>>({ rows: [], forbidden: false });
   const [eventSubs, setEventSubs] = useState<EventSubscriptionStatus[]>([]);
   const [eventSubDlq, setEventSubDlq] = useState<OwnerRows<EventSubscriptionDLQEntry>>({ rows: [], forbidden: false });
+  const [inspectSubName, setInspectSubName] = useState<string>("");
+  const [streamConsumerGroup, setStreamConsumerGroup] = useState<string>("console-inspector");
+  const [streamPullRes, setStreamPullRes] = useState<EventSubscriptionPullResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
+
+  const handlePullEventStream = async (subName: string) => {
+    setInspectSubName(subName);
+    setBusy(`stream-pull-${subName}`);
+    try {
+      const res = await pullEventSubscription(session, subName, {
+        consumerGroup: streamConsumerGroup.trim() || "default",
+        limit: 25,
+      });
+      setStreamPullRes(res);
+      toast(t("eventSubOps.streamPulled", { count: res.events.length, cursor: res.nextCursor }), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleAckEventStream = async () => {
+    if (!inspectSubName || !streamPullRes) return;
+    setBusy(`stream-ack-${inspectSubName}`);
+    try {
+      const cur = await ackEventSubscription(session, inspectSubName, {
+        consumerGroup: streamConsumerGroup.trim() || "default",
+        lastOutboxId: streamPullRes.nextCursor,
+        deliveredCount: streamPullRes.events.length,
+      });
+      setStreamPullRes((prev) => (prev ? { ...prev, ackedCursor: cur.lastOutboxId } : prev));
+      toast(t("eventSubOps.streamAcked", { group: cur.consumerGroup, cursor: cur.lastOutboxId }), { tone: "success" });
+      await load();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusy("");
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -944,7 +1007,12 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                         <Badge tone="blue" mono>{sub.principalId}</Badge>
                       </td>
                       <td className="font-mono-num text-[11px]">
-                        <div>{sub.targetKind}:{sub.targetRef}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {sub.targetKind === "stream" ? (
+                            <Badge tone="green" mono>{t("eventSubOps.targetStream")}</Badge>
+                          ) : null}
+                          <span>{sub.targetKind}:{sub.targetRef}</span>
+                        </div>
                         <div className="flex flex-wrap gap-1 mt-0.5">
                           {(sub.events ?? []).map((ev) => (
                             <Badge key={ev} tone="neutral" mono>{ev}</Badge>
@@ -957,17 +1025,108 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                         )}
                       </td>
                       <td className="font-mono-num text-[11.5px]">
-                        <div className="flex flex-wrap gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
                           <Badge tone={sub.lag > 0 ? "amber" : "neutral"}>{t("eventSubOps.lagLabel", { lag: sub.lag })}</Badge>
                           <Badge tone="green">{t("eventSubOps.deliveredLabel", { count: sub.deliveredCount })}</Badge>
                           <Badge tone="neutral">{t("eventSubOps.droppedLabel", { count: sub.droppedCount })}</Badge>
                           <Badge tone={sub.pendingDlq > 0 ? "red" : "neutral"}>{t("eventSubOps.dlqLabel", { count: sub.pendingDlq })}</Badge>
+                          <Button
+                            size="xs"
+                            variant="default"
+                            loading={busy === `stream-pull-${sub.apiName}`}
+                            onClick={() => void handlePullEventStream(sub.apiName)}
+                            data-testid={`eventsub-inspect-btn-${sub.apiName}`}
+                          >
+                            {t("eventSubOps.btnInspectStream")}
+                          </Button>
                         </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {eventSubs.length > 0 && (
+            <div
+              className="p-3 border-t flex flex-col gap-2.5"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-elevated)" }}
+              data-testid="eventsub-stream-inspector"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {t("eventSubOps.streamInspectorTitle")}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {t("eventSubOps.consumerGroupLabel")}:
+                  </span>
+                  <Input
+                    value={streamConsumerGroup}
+                    onChange={(e) => setStreamConsumerGroup(e.target.value)}
+                    className="w-40"
+                    data-testid="eventsub-stream-group-input"
+                  />
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Play size={11} />}
+                    loading={busy.startsWith("stream-pull-")}
+                    onClick={() => void handlePullEventStream(inspectSubName || eventSubs[0].apiName)}
+                    data-testid="eventsub-stream-pull-btn"
+                  >
+                    {t("eventSubOps.btnPullStream")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={!streamPullRes}
+                    loading={busy.startsWith("stream-ack-")}
+                    onClick={() => void handleAckEventStream()}
+                    data-testid="eventsub-stream-ack-btn"
+                  >
+                    {t("eventSubOps.btnAckCursor")}
+                  </Button>
+                </div>
+              </div>
+              {streamPullRes ? (
+                <div className="flex flex-col gap-2">
+                  <div className="text-[11px] font-mono-num" style={{ color: "var(--text-secondary)" }} data-testid="eventsub-stream-cursor-summary">
+                    <strong>{streamPullRes.subscription}</strong> ·{" "}
+                    {t("eventSubOps.cursorSummary", {
+                      acked: streamPullRes.ackedCursor,
+                      next: streamPullRes.nextCursor,
+                    })}
+                  </div>
+                  {streamPullRes.events.length === 0 ? (
+                    <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {t("eventSubOps.streamEmpty")}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5 max-h-[240px] overflow-auto">
+                      {streamPullRes.events.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-[7px] border p-2 font-mono-num text-[11px]"
+                          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold">{ev.type}</span>
+                            <Badge tone="blue" mono>outbox #{ev.outboxId}</Badge>
+                          </div>
+                          <div className="text-[10.5px] mt-1 break-all" style={{ color: "var(--text-secondary)" }}>
+                            {JSON.stringify(ev.data)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {t("eventSubOps.streamEmpty")}
+                </div>
+              )}
             </div>
           )}
         </Card>

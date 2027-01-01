@@ -1166,6 +1166,47 @@ paths:
                 automation:
                   type: string
                   description: apiName of the automation.
+  /api/v1/iam/compute-module-token:
+    post:
+      operationId: issueComputeModuleToken
+      summary: Issue a short-lived 15-minute RS256 token for a managed persistent Compute Module
+      description: Issues a non-renewable 15-minute RS256 JWT carrying the bound SERVICE principal's live identity, groups, roles, clearance, and CBAC markings scoped to the target ontology. Denied immediately with 403 if the service principal is inactive or lacks an active ontology grant.
+      tags:
+        - service-internal
+      responses:
+        "200":
+          description: Successful JSON response with short-lived access_token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenericObject"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - orgId
+                - ontology
+                - principalId
+              properties:
+                orgId:
+                  type: string
+                ontology:
+                  type: string
+                principalId:
+                  type: string
+                moduleName:
+                  type: string
   /api/v1/iam/me:
     get:
       operationId: getCurrentIdentity

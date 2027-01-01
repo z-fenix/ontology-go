@@ -2926,6 +2926,32 @@ export async function listEventSubscriptions(cfg: SessionConfig): Promise<EventS
   return res.subscriptions ?? [];
 }
 
+export function pullEventSubscription(
+  cfg: SessionConfig,
+  subscriptionName: string,
+  req: { consumerGroup?: string; afterOutboxId?: number; limit?: number } = {},
+): Promise<EventSubscriptionPullResponse> {
+  return requestJson<EventSubscriptionPullResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/${enc(subscriptionName)}/pull`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function ackEventSubscription(
+  cfg: SessionConfig,
+  subscriptionName: string,
+  req: { consumerGroup?: string; lastOutboxId: number; deliveredCount?: number },
+): Promise<EventSubscriptionConsumerCursor> {
+  return requestJson<EventSubscriptionConsumerCursor>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/event-subscriptions/${enc(subscriptionName)}/ack`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
 export function runEventSubscriptions(cfg: SessionConfig): Promise<EventSubscriptionRunResult> {
   return requestJson<EventSubscriptionRunResult>(
     OMS_URL,
@@ -5177,10 +5203,130 @@ import type {
   FunctionPackageDetailResponse,
   FunctionPackageListResponse,
   FunctionRelease,
+  ComputeModule,
+  ComputeModuleDetailResponse,
+  ComputeModuleListResponse,
+  ComputeModuleLogsResponse,
+  EventSubscriptionConsumerCursor,
+  EventSubscriptionPullResponse,
   FunctionReleaseLogsResponse,
   FunctionRolloutUpdateInput,
   UpdateFunctionPackageInput,
+  UpsertComputeModuleInput,
 } from "./types";
+
+export async function listComputeModules(cfg: SessionConfig): Promise<ComputeModuleListResponse> {
+  const res = await requestJson<Partial<ComputeModuleListResponse>>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules`,
+    cfg,
+  );
+  return {
+    ontology: res.ontology ?? cfg.ontology,
+    availableDrivers: res.availableDrivers ?? [],
+    modules: res.modules ?? [],
+  };
+}
+
+export async function getComputeModule(cfg: SessionConfig, moduleName: string): Promise<ComputeModuleDetailResponse> {
+  const res = await requestJson<Partial<ComputeModuleDetailResponse>>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}`,
+    cfg,
+  );
+  return {
+    module: res.module as ComputeModule,
+    audit: res.audit ?? [],
+    availableDrivers: res.availableDrivers ?? [],
+  };
+}
+
+export function upsertComputeModule(
+  cfg: SessionConfig,
+  moduleName: string,
+  input: UpsertComputeModuleInput,
+): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}`,
+    cfg,
+    { method: "PUT", body: input },
+  );
+}
+
+export function deleteComputeModule(
+  cfg: SessionConfig,
+  moduleName: string,
+): Promise<{ deleted: boolean; ontology: string; moduleName: string }> {
+  return requestJson<{ deleted: boolean; ontology: string; moduleName: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function startComputeModule(cfg: SessionConfig, moduleName: string): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/start`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function stopComputeModule(cfg: SessionConfig, moduleName: string): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/stop`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function scaleComputeModule(
+  cfg: SessionConfig,
+  moduleName: string,
+  replicas: number,
+  startIfStopped = false,
+): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/scale`,
+    cfg,
+    { method: "POST", body: { replicas, startIfStopped } },
+  );
+}
+
+export function restartComputeModule(cfg: SessionConfig, moduleName: string): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/restart`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function rotateComputeModuleToken(cfg: SessionConfig, moduleName: string): Promise<ComputeModule> {
+  return requestJson<ComputeModule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/rotate-token`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function getComputeModuleLogs(
+  cfg: SessionConfig,
+  moduleName: string,
+  tail = 200,
+): Promise<ComputeModuleLogsResponse> {
+  return requestJson<ComputeModuleLogsResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/compute-modules/${enc(moduleName)}/logs?tail=${tail}`,
+    cfg,
+  );
+}
 
 export async function listFunctionPackages(cfg: SessionConfig): Promise<FunctionPackageListResponse> {
   const res = await requestJson<Partial<FunctionPackageListResponse>>(

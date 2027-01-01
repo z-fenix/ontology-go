@@ -39,6 +39,10 @@ func triggerSubject(at *spec.AutomationType) (objectType, interfaceType string) 
 		return tr.TimeSeries.ObjectType, ""
 	case tr.Geofence != nil:
 		return tr.Geofence.ObjectType, ""
+	case tr.Schedule != nil && tr.Schedule.ObjectSet != nil:
+		return tr.Schedule.ObjectSet.ObjectType, tr.Schedule.ObjectSet.InterfaceType
+	case tr.PlatformEvent != nil:
+		return tr.PlatformEvent.ObjectType, ""
 	}
 	return "", ""
 }

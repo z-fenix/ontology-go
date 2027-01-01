@@ -243,6 +243,25 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 		return DeployOutcome{}, fmt.Errorf("create function secret %s/%s: %w", ns, resName, err)
 	}
 
+	tokenSecretName := resName + "-token"
+	if spec.IsComputeModule {
+		tokSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      tokenSecretName,
+				Namespace: ns,
+				Labels:    labels,
+			},
+			Type: corev1.SecretTypeOpaque,
+			StringData: map[string]string{
+				"token": spec.TokenFileContent,
+			},
+		}
+		if _, err := d.client.CoreV1().Secrets(ns).Create(ctx, tokSecret, metav1.CreateOptions{}); err != nil {
+			cleanup()
+			return DeployOutcome{}, fmt.Errorf("create compute token secret %s/%s: %w", ns, tokenSecretName, err)
+		}
+	}
+
 	// 2. Optional NetworkPolicy: like the --internal network of DockerDriver, it leaves only the platform reachable.
 	if d.cfg.NetworkPolicy {
 		tcp := corev1.ProtocolTCP
@@ -278,24 +297,47 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 					},
 				},
 				// Everything else is denied, DNS too: the callback address is the IP of the calling pod.
-				Egress: []networkingv1.NetworkPolicyEgressRule{
-					{
-						To: []networkingv1.NetworkPolicyPeer{
-							{
-								NamespaceSelector: platform,
-								PodSelector: &metav1.LabelSelector{
-									MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
-									MatchExpressions: []metav1.LabelSelectorRequirement{
-										{Key: "app.kubernetes.io/component", Operator: metav1.LabelSelectorOpIn, Values: CallbackComponents},
+				Egress: func() []networkingv1.NetworkPolicyEgressRule {
+					ports := []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &callbackPort}}
+					if spec.IsComputeModule {
+						httpPort := intstr.FromString("http")
+						ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &httpPort})
+					}
+					rules := []networkingv1.NetworkPolicyEgressRule{
+						{
+							To: []networkingv1.NetworkPolicyPeer{
+								{
+									NamespaceSelector: platform,
+									PodSelector: &metav1.LabelSelector{
+										MatchLabels: map[string]string{"app.kubernetes.io/name": "ontology"},
+										MatchExpressions: []metav1.LabelSelectorRequirement{
+											{Key: "app.kubernetes.io/component", Operator: metav1.LabelSelectorOpIn, Values: CallbackComponents},
+										},
 									},
 								},
 							},
+							Ports: ports,
 						},
-						Ports: []networkingv1.NetworkPolicyPort{
-							{Protocol: &tcp, Port: &callbackPort},
-						},
-					},
-				},
+					}
+					if spec.IsComputeModule {
+						udp := corev1.ProtocolUDP
+						dnsPort := intstr.FromInt(53)
+						rules = append(rules, networkingv1.NetworkPolicyEgressRule{
+							To: []networkingv1.NetworkPolicyPeer{
+								{
+									NamespaceSelector: &metav1.LabelSelector{
+										MatchLabels: map[string]string{corev1.LabelMetadataName: "kube-system"},
+									},
+								},
+							},
+							Ports: []networkingv1.NetworkPolicyPort{
+								{Protocol: &udp, Port: &dnsPort},
+								{Protocol: &tcp, Port: &dnsPort},
+							},
+						})
+					}
+					return rules
+				}(),
 			},
 		}
 		if _, err := d.client.NetworkingV1().NetworkPolicies(ns).Create(ctx, netPol, metav1.CreateOptions{}); err != nil {
@@ -317,6 +359,12 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 	envVars := []corev1.EnvVar{
 		{Name: "PORT", Value: strconv.Itoa(port)},
 	}
+	if spec.IsComputeModule {
+		envVars = append(envVars,
+			corev1.EnvVar{Name: "ONTO_COMPUTE_TOKEN_FILE", Value: ComputeTokenMountPath},
+			corev1.EnvVar{Name: "ONTO_TOKEN_FILE", Value: ComputeTokenMountPath},
+		)
+	}
 	if spec.MaxConcurrency > 0 {
 		envVars = append(envVars, corev1.EnvVar{Name: "ONTO_FUNCTION_MAX_CONCURRENCY", Value: strconv.Itoa(spec.MaxConcurrency)})
 	}
@@ -335,16 +383,49 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 		}
 	}
 
+	healthPath := strings.TrimSpace(spec.HealthPath)
+	if healthPath == "" {
+		healthPath = "/healthz"
+	}
 	probe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			HTTPGet: &corev1.HTTPGetAction{
-				Path: "/healthz",
+				Path: healthPath,
 				Port: intstr.FromInt(port),
 			},
 		},
 		PeriodSeconds:    5,
 		TimeoutSeconds:   3,
 		FailureThreshold: 3,
+	}
+
+	volMounts := []corev1.VolumeMount{
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	vols := []corev1.Volume{
+		{
+			Name: "tmp",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+	}
+	if spec.IsComputeModule {
+		tokenMode := int32(0o444)
+		volMounts = append(volMounts, corev1.VolumeMount{
+			Name:      "ontology-token",
+			MountPath: ComputeTokenMountDir,
+			ReadOnly:  true,
+		})
+		vols = append(vols, corev1.Volume{
+			Name: "ontology-token",
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName:  tokenSecretName,
+					DefaultMode: &tokenMode,
+				},
+			},
+		})
 	}
 
 	dep := &appsv1.Deployment{
@@ -409,19 +490,10 @@ func (d *KubernetesDriver) Deploy(ctx context.Context, spec DeploySpec) (DeployO
 									Drop: []corev1.Capability{"ALL"},
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: "tmp", MountPath: "/tmp"},
-							},
+							VolumeMounts: volMounts,
 						},
 					},
-					Volumes: []corev1.Volume{
-						{
-							Name: "tmp",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{},
-							},
-						},
-					},
+					Volumes: vols,
 				},
 			},
 		},
@@ -491,10 +563,39 @@ func (d *KubernetesDriver) Stop(ctx context.Context, containerIDs []string) erro
 			d.client.CoreV1().Services(ns).Delete(ctx, name, delOpts),
 			d.client.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, delOpts),
 			d.client.CoreV1().Secrets(ns).Delete(ctx, name, delOpts),
+			d.client.CoreV1().Secrets(ns).Delete(ctx, name+"-token", delOpts),
 		} {
 			if err != nil && !apierrors.IsNotFound(err) && firstErr == nil {
 				firstErr = err
 			}
+		}
+	}
+	return firstErr
+}
+
+// UpdateTokenFile updates the mutable compute-module token Secret so kubelet projects the rotated
+// short-lived JWT at /var/run/ontology/token without restarting running pods.
+func (d *KubernetesDriver) UpdateTokenFile(ctx context.Context, containerIDs []string, token string) error {
+	var firstErr error
+	for _, id := range containerIDs {
+		ns, name, ok := parseK8sHandle(id)
+		if !ok {
+			continue
+		}
+		secName := name + "-token"
+		sec, err := d.client.CoreV1().Secrets(ns).Get(ctx, secName, metav1.GetOptions{})
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("get compute token secret %s/%s: %w", ns, secName, err)
+			}
+			continue
+		}
+		if sec.Data == nil {
+			sec.Data = map[string][]byte{}
+		}
+		sec.Data["token"] = []byte(token)
+		if _, err := d.client.CoreV1().Secrets(ns).Update(ctx, sec, metav1.UpdateOptions{}); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("update compute token secret %s/%s: %w", ns, secName, err)
 		}
 	}
 	return firstErr

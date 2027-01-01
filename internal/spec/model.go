@@ -1756,11 +1756,23 @@ type AgentType struct {
 // AutomationTrigger fires an AutomationType on an object event, cron schedule, ObjectSet change,
 // federated timeseries threshold, or spatial geofence transition; exactly one trigger block must be set (AU001).
 type AutomationTrigger struct {
-	Event      *AutomationEvent             `json:"event,omitempty"`
-	Schedule   *AutomationSchedule          `json:"schedule,omitempty"`
-	ObjectSet  *AutomationObjectSetTrigger  `json:"objectSet,omitempty"`
-	TimeSeries *AutomationTimeSeriesTrigger `json:"timeseries,omitempty"`
-	Geofence   *AutomationGeofenceTrigger   `json:"geofence,omitempty"`
+	Event         *AutomationEvent                `json:"event,omitempty"`
+	Schedule      *AutomationSchedule             `json:"schedule,omitempty"`
+	ObjectSet     *AutomationObjectSetTrigger     `json:"objectSet,omitempty"`
+	TimeSeries    *AutomationTimeSeriesTrigger    `json:"timeseries,omitempty"`
+	Geofence      *AutomationGeofenceTrigger      `json:"geofence,omitempty"`
+	PlatformEvent *AutomationPlatformEventTrigger `json:"platformEvent,omitempty"`
+}
+
+// AutomationPlatformEventTrigger fires on internal operational platform signals (AU014):
+// DATA_HEALTH_VIOLATION, SCHEMA_DRIFT_DETECTED, PIPELINE_FAILED, QUARANTINE_SPIKE, FINOPS_BUDGET_THRESHOLD.
+type AutomationPlatformEventTrigger struct {
+	Kinds               []string `json:"kinds" yaml:"kinds"`
+	MinSeverity         string   `json:"minSeverity,omitempty" yaml:"minSeverity,omitempty"`
+	ObjectType          string   `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	Pipeline            string   `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
+	QuarantineThreshold int      `json:"quarantineThreshold,omitempty" yaml:"quarantineThreshold,omitempty"`
+	Condition           string   `json:"condition,omitempty" yaml:"condition,omitempty"`
 }
 
 // AutomationGeofenceTrigger fires when tracked objects enter or exit dynamic geospatial zones
@@ -1818,10 +1830,23 @@ type AutomationEvent struct {
 	IncludeInitialSync bool     `json:"includeInitialSync,omitempty" yaml:"includeInitialSync,omitempty"`
 }
 
-// AutomationSchedule runs an AutomationType on a cron schedule (standard 5-field cron syntax).
+// AutomationScheduleObjectSet selects a bounded set of objects swept on each cron tick (AU013).
+type AutomationScheduleObjectSet struct {
+	ObjectType       string         `json:"objectType,omitempty" yaml:"objectType,omitempty"`
+	InterfaceType    string         `json:"interfaceType,omitempty" yaml:"interfaceType,omitempty"`
+	SavedObjectSetID string         `json:"savedObjectSetId,omitempty" yaml:"savedObjectSetId,omitempty"`
+	Where            map[string]any `json:"where,omitempty" yaml:"where,omitempty"`
+	Condition        string         `json:"condition,omitempty" yaml:"condition,omitempty"`
+}
+
+// AutomationSchedule runs an AutomationType on a cron schedule (standard 5-field cron syntax),
+// optionally sweeping a matching ObjectSet in ONCE, FOR_EACH_OBJECT, or ATOMIC_BATCH mode (AU013).
 type AutomationSchedule struct {
-	Cron     string `json:"cron"`
-	Timezone string `json:"timezone,omitempty"` // IANA zone name; empty means UTC
+	Cron             string                       `json:"cron" yaml:"cron"`
+	Timezone         string                       `json:"timezone,omitempty" yaml:"timezone,omitempty"` // IANA zone name; empty means UTC
+	ObjectSet        *AutomationScheduleObjectSet `json:"objectSet,omitempty" yaml:"objectSet,omitempty"`
+	ExecutionMode    string                       `json:"executionMode,omitempty" yaml:"executionMode,omitempty"` // ONCE | FOR_EACH_OBJECT | ATOMIC_BATCH
+	MaxObjectsPerRun int                          `json:"maxObjectsPerRun,omitempty" yaml:"maxObjectsPerRun,omitempty"`
 }
 
 // AutomationAction names the ActionType an AutomationType invokes, and how to fill its

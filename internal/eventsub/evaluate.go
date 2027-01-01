@@ -238,6 +238,16 @@ func (ev *Evaluator) evalState(ctx context.Context, ont *spec.CompiledOntology, 
 			}
 			continue
 		}
+		if p.MaskingPolicy != nil {
+			unmasked, _, _, merr := authz.MatchPropertyMasking(ot, p, actorCtx, props)
+			if merr != nil {
+				return evaluatedState{}, merr
+			}
+			if !unmasked {
+				trimmed[pname] = authz.ApplyPropertyMask(p.MaskingPolicy.EffectiveMaskMode(), rawVal)
+				continue
+			}
+		}
 		trimmed[pname] = rawVal
 	}
 	redacted := sortedMapKeys(redactedSet)

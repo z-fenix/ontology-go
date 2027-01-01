@@ -201,6 +201,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AU010 | 错误 | 多步自动化效应链与防风暴窗口配置非法：automationType.effects[] 不可与顶层 action/effect 混用；每步需具备唯一 id、合法 kind（functionCall/action/notify/agentTask/generateDossier）、合法目标引用及 onError（ABORT/CONTINUE）；generateDossier 步骤须用 recipients 指明 1 至 100 个用户名（不可用模板）；muteWindowSeconds 与 digestWindowSeconds 须为非负整数且 muteScope 须为 OBJECT 或 AUTOMATION。 |
 | AU011 | 错误 | 地理围栏触发器配置非法：trigger.geofence 的 objectType 与 zoneObjectType 必须为已声明的物化对象类型，geometryProperty 须为 geopoint 或 geoshape，zoneGeometryProperty 须为 geoshape，transition 须为 ENTER/EXIT/BOTH，bufferMeters 须位于 [0, 100000]，且 zoneWhere（若填写）仅可引用合法非密文属性。 |
 | AU012 | 错误 | 自动化合规事由声明（purpose）非法或缺失：automationType 声明的 purpose 须符合合法事由编码格式；若自动化触发器或动作涉及声明了 requirePurpose: true 的对象类型，则必须声明静态 purpose 且须落入该对象类型的 allowedPurposes（若已限定）。 |
+| AU013 | 错误 | 定时 ObjectSet 巡检自动化配置非法：trigger.schedule.objectSet 须精确声明 objectType、interfaceType 或 savedObjectSetId（sos_*）之一；executionMode 仅支持 ONCE、FOR_EACH_OBJECT 或 ATOMIC_BATCH（后两者必须声明 objectSet 且 ATOMIC_BATCH 须绑定顶层 action）；maxObjectsPerRun 须位于 1..1000。 |
+| AU014 | 错误 | 平台运维事件触发器（platformEvent）配置非法：trigger.platformEvent.kinds 须声明非空无重复的合法事件类别（DATA_HEALTH_VIOLATION、SCHEMA_DRIFT_DETECTED、PIPELINE_FAILED、QUARANTINE_SPIKE、FINOPS_BUDGET_THRESHOLD），minSeverity（若填写）须合法，objectType（若填写）须已声明且 quarantineThreshold 不得为负数。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知或未导出资产：agentType.capabilities 引用的本地资产须在当前本体声明；跨本体只读 objectTypes 仅允许引用已导入本体 exports 白名单中的 <alias>.<ObjectType> 或 @<alias>.<InterfaceType>，严禁在 actionTypes 中引用跨本体写动作。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |
@@ -217,7 +219,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FD002 | 错误 | 跨本体只读关联配置非法：声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE，可选声明无冲突的反向 to.apiName 与 ONE/MANY 基数供上游双向只读透视），严禁跨本体 joinTable、viaObjectType、边属性、写策略或动作写编辑。 |
 | FD003 | 错误 | 跨本体派生属性或跨本体接口实现契约非法：跨本体 derived 仅允许在物化非虚拟对象上通过单跳（最大跨本体跳数 1）跨本体链接使用 select 或 aggregate 引用上游导出物化对象的持久化非 Cipher、非向量属性（禁止多跳或循环跨本体派生链）；导出接口的 links 目标必须同步列入 ontology.exports 白名单，且下游跨本体接口实现必须完整满足属性与关系契约。 |
 | FD004 | 错误 | 跨本体动态联邦（动作/函数）导出或引用非法：ontology.exports.actionTypes 与 functionTypes 须指向本本体已声明资产且其签名引用的对象类型、接口与值类型须同步列入 ontology.exports；消费方仅允许引用已导入本体显式导出的 <alias>.<actionApiName> 与 <alias>.<functionApiName>。 |
-| ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），envelope 仅支持 native 或 cloudevents_1_0，filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。发布时该服务主体须启用，且已由管理员授权给本体。 |
+| ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），envelope 仅支持 native 或 cloudevents_1_0，filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook、kafka（含有效 kafka 连接器与主题）或 stream（inbound CloudEvents 1.0 SSE/Pull 流）之一。发布时该服务主体须启用，且已由管理员授权给本体。 |
 | ES002 | 错误 | 事件流订阅合规事由声明（purpose）非法或缺失：eventSubscription 声明的 purpose 须符合合法事由编码格式；若目标对象类型声明了 requirePurpose: true，则事件订阅必须声明静态 purpose 且须落入该对象类型的 allowedPurposes（若已限定）。 |
 
 规则说明：
