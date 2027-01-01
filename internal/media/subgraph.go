@@ -23,8 +23,8 @@ const (
 	// MaxSubgraphChildSpecs limits declared child entity schemas per extraction blueprint.
 	MaxSubgraphChildSpecs = 10
 	// MaxSubgraphChildRows limits the child rows of a draft. A draft is committed as one action batch, which holds
-	// 100 actions (action.MaxBatchRequests), and the root object takes one of them.
-	MaxSubgraphChildRows = 99
+	// 1,000 actions (action.MaxBatchRequests), and the root object takes one of them.
+	MaxSubgraphChildRows = 999
 )
 
 var (

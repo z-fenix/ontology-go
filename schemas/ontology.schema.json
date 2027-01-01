@@ -46,7 +46,7 @@
         "exports": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Explicit allow-list of domain assets exported for same-organization cross-ontology federation (FD001).",
+          "description": "Explicit allow-list of domain and kinetic assets exported for same-organization cross-ontology federation (FD001, FD004).",
           "properties": {
             "valueTypes": {
               "type": "array",
@@ -63,6 +63,14 @@
             "objectTypes": {
               "type": "array",
               "items": { "$ref": "common.schema.json#/$defs/typeName" }
+            },
+            "actionTypes": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/memberName" }
+            },
+            "functionTypes": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/memberName" }
             }
           }
         },

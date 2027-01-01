@@ -513,11 +513,29 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			var t string
 			switch p.Type.Kind {
 			case spec.KindObjectRef:
-				t = "PK"
-				doc(&b, "  ", "Primary key of a "+p.Type.ObjectType+".")
+				if p.Type.Interface != "" {
+					u := ifaceImplUnion[p.Type.Interface]
+					if u == "" {
+						u = "string"
+					}
+					t = "ObjectRef<" + u + ">"
+					doc(&b, "  ", "Object reference implementing @"+p.Type.Interface+".")
+				} else {
+					t = "PK"
+					doc(&b, "  ", "Primary key of a "+p.Type.ObjectType+".")
+				}
 			case spec.KindObjectRefList:
-				t = "PK[]"
-				doc(&b, "  ", "Primary keys of "+p.Type.ObjectType+" objects.")
+				if p.Type.Interface != "" {
+					u := ifaceImplUnion[p.Type.Interface]
+					if u == "" {
+						u = "string"
+					}
+					t = "Array<ObjectRef<" + u + ">>"
+					doc(&b, "  ", "Object references implementing @"+p.Type.Interface+".")
+				} else {
+					t = "PK[]"
+					doc(&b, "  ", "Primary keys of "+p.Type.ObjectType+" objects.")
+				}
 			case spec.KindObjectSet:
 				t = "ObjectSetDef | ObjectSetExpr<any, any>"
 				if p.Type.Interface != "" {
@@ -526,7 +544,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 					doc(&b, "  ", "Composable ObjectSet targeting "+p.Type.ObjectType+".")
 				}
 			default:
-				t = tsType(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
+				t = tsTypeWithFields(ont, p.Type.ToTypeRef(), p.Constraints, p.ValueType, p.Fields, p.FieldOrder, true)
 			}
 			fmt.Fprintf(&b, "  %s%s: %s;\n", key(pn), opt, t)
 		}

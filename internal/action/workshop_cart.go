@@ -25,7 +25,7 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-const maxWorkshopCartItems = 100
+const maxWorkshopCartItems = 1000
 
 // ErrCartVersionConflict signals an optimistic concurrency mismatch on edits.workshop_action_cart.
 var ErrCartVersionConflict = errors.New("workshop action cart version conflict")
@@ -526,7 +526,7 @@ func (h *Handler) putWorkshopCart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body updateWorkshopCartBody
-	if err := decode(w, r, &body); err != nil {
+	if err := decodeLimit(w, r, &body, maxBatchBodyBytes); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -678,7 +678,7 @@ func (h *Handler) submitWorkshopCart(w http.ResponseWriter, r *http.Request) {
 	}
 	var body submitWorkshopCartBody
 	if r.ContentLength != 0 {
-		if err := decode(w, r, &body); err != nil {
+		if err := decodeLimit(w, r, &body, maxBatchBodyBytes); err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}

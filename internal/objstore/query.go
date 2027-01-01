@@ -126,6 +126,7 @@ type builder struct {
 	mainOnt            *spec.CompiledOntology
 	fedOnts            map[string]*spec.CompiledOntology
 	fedMainOnts        map[string]*spec.CompiledOntology
+	fedOverlays        map[string]*ScenarioOverlay
 	vis                VisMap
 	overlay            *ScenarioOverlay
 	orgID              string
@@ -150,6 +151,7 @@ func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *bu
 		mainOnt:         MainCompiledFromContext(ctx),
 		fedOnts:         FederatedOntologiesFromContext(ctx),
 		fedMainOnts:     FederatedMainOntologiesFromContext(ctx),
+		fedOverlays:     FederatedScenarioOverlaysFromContext(ctx),
 		vis:             vis,
 		overlay:         ScenarioOverlayFromContext(ctx),
 		orgID:           tenant.OrgFrom(ctx),

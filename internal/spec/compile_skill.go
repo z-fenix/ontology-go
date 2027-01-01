@@ -70,12 +70,11 @@ func (c *compiler) compileSkillType(l located[rawSkillType]) {
 		if actName == "" {
 			return
 		}
-		if strings.Contains(actName, ".") {
-			c.errf("SK001", posOf(f, n), path, "skillType %q cannot bind cross-ontology actionType %q (cross-ontology capabilities are strictly read-only)", r.APIName, actName)
-			return
-		}
 		act, ok := c.out.ActionTypes[actName]
 		if !ok {
+			if c.checkImportedKineticRef(posOf(f, n), path, "actionType", actName) {
+				return
+			}
 			c.errf("SK001", posOf(f, n), path, "skillType %q references unknown actionType %q%s", r.APIName, actName, didYouMean(actName, keys(c.out.ActionTypes)))
 			return
 		}
@@ -98,6 +97,9 @@ func (c *compiler) compileSkillType(l located[rawSkillType]) {
 		}
 		fn, ok := c.out.FunctionTypes[fnName]
 		if !ok {
+			if c.checkImportedKineticRef(posOf(f, n), path, "functionType", fnName) {
+				return
+			}
 			c.errf("SK001", posOf(f, n), path, "skillType %q references unknown functionType %q%s", r.APIName, fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
 			return
 		}

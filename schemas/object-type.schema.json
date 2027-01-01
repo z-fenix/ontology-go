@@ -896,8 +896,7 @@
      "type": "object",
      "additionalProperties": false,
      "required": [
-      "op",
-      "args"
+      "op"
      ],
      "properties": {
       "op": {
@@ -908,12 +907,29 @@
         "mul",
         "div",
         "concat",
-        "coalesce"
+        "coalesce",
+        "case",
+        "dateDiff",
+        "dateAdd",
+        "round",
+        "abs",
+        "least",
+        "greatest",
+        "nullif"
+       ]
+      },
+      "unit": {
+       "type": "string",
+       "enum": [
+        "second",
+        "minute",
+        "hour",
+        "day"
        ]
       },
       "args": {
        "type": "array",
-       "minItems": 2,
+       "minItems": 1,
        "items": {
         "type": "object",
         "additionalProperties": false,
@@ -925,6 +941,75 @@
          },
          "literal": {}
         }
+       }
+      },
+      "cases": {
+       "type": "array",
+       "minItems": 1,
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "when",
+         "then"
+        ],
+        "properties": {
+         "when": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "property"
+          ],
+          "properties": {
+           "property": {
+            "$ref": "common.schema.json#/$defs/memberName"
+           },
+           "op": {
+            "type": "string",
+            "enum": [
+             "eq",
+             "neq",
+             "gt",
+             "gte",
+             "lt",
+             "lte",
+             "in",
+             "isNull",
+             "isNotNull"
+            ]
+           },
+           "value": {},
+           "values": {
+            "type": "array",
+            "minItems": 1
+           }
+          }
+         },
+         "then": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 1,
+          "properties": {
+           "property": {
+            "$ref": "common.schema.json#/$defs/memberName"
+           },
+           "literal": {}
+          }
+         }
+        }
+       }
+      },
+      "else": {
+       "type": "object",
+       "additionalProperties": false,
+       "minProperties": 1,
+       "maxProperties": 1,
+       "properties": {
+        "property": {
+         "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "literal": {}
        }
       }
      }
@@ -939,7 +1024,7 @@
      ],
      "properties": {
       "ref": {
-       "$ref": "common.schema.json#/$defs/memberName"
+       "$ref": "common.schema.json#/$defs/qualifiedMemberName"
       },
       "inputProperties": {
        "type": "array",

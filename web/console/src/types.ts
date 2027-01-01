@@ -741,12 +741,22 @@ export interface ActionParam {
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
-  type: { kind: "primitive" | "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string; interface?: string };
+  type: {
+    kind: "primitive" | "scalar" | "objectRef" | "objectRefList" | "objectSet" | string;
+    base?: BaseType;
+    elem?: TypeRef;
+    precision?: number;
+    scale?: number;
+    objectType?: string;
+    interface?: string;
+  };
   required: boolean;
   default?: unknown;
   defaultFromFunction?: ParamDefaultFromFunction;
   valueType?: string;
   constraints?: Constraints;
+  fields?: Record<string, StructField>;
+  fieldOrder?: string[];
   visibleWhen?: string;
   optionsFrom?: ParamOptionsFrom;
 }
@@ -796,6 +806,9 @@ export interface ActionType {
   function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string>; systemReader?: { principalId: string; objectTypes: Record<string, string[]> } };
   sideEffects?: Array<{ webhook?: string; mode?: string; webhookMode?: string; notifyTo?: string[] }>;
   ai?: { exposeToAgents?: boolean; requireHumanConfirmation?: boolean; agentHint?: string };
+  sourceOntology?: string;
+  importAlias?: string;
+  remoteApiName?: string;
 }
 
 export interface FunctionDataType {
@@ -855,6 +868,9 @@ export interface FunctionType {
   llm?: LLMFunctionSpec;
   webhooks?: string[];
   ai?: { exposeToAgents?: boolean; agentHint?: string };
+  sourceOntology?: string;
+  importAlias?: string;
+  remoteApiName?: string;
 }
 
 /** An object type that a trigger covers although its objects cannot trigger anything. */
@@ -1771,6 +1787,8 @@ export interface ScenarioMeta {
   ontology: string;
   branchName?: string;
   parentScenarioId?: string;
+  parentOntology?: string;
+  isCrossOntologyChild?: boolean;
   visibility?: ScenarioVisibility | string;
   baseOntologyVersion: number;
   name: string;
@@ -1860,6 +1878,7 @@ export interface ScenarioDetail extends ScenarioMeta {
   links: ScenarioLinkOverlay[];
   summary: EditSummary;
   pendingEffects?: PlannedEffect[];
+  linkedScenarios?: ScenarioMeta[];
 }
 
 export interface OpsStatus {

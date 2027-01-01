@@ -573,26 +573,35 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		seen[an+"Params"] = name
 		actTypeOf[name] = an
 
-		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
-			fmt.Fprintf(&b, "\n// %sParams holds parameters for ActionType %s.\n//\n// Deprecated: %s\n", an, name, strings.ReplaceAll(dep, "\n", " "))
-		} else {
-			b.WriteString("\n")
+		type goActParam struct {
+			api, name, typ string
+			req            bool
 		}
-		fmt.Fprintf(&b, "type %sParams struct {\n", an)
 		taken := map[string]bool{}
+		actParams := make([]goActParam, 0, len(at.ParamOrder))
 		for _, pn := range at.ParamOrder {
 			p := at.Parameters[pn]
 			req := p.Required && p.Default == nil
 			var ft string
 			switch p.Type.Kind {
 			case spec.KindObjectRef:
-				if req {
+				if p.Type.Interface != "" {
+					if req {
+						ft = "ObjectRef"
+					} else {
+						ft = "*ObjectRef"
+					}
+				} else if req {
 					ft = "string"
 				} else {
 					ft = "*string"
 				}
 			case spec.KindObjectRefList:
-				ft = "[]string"
+				if p.Type.Interface != "" {
+					ft = "[]ObjectRef"
+				} else {
+					ft = "[]string"
+				}
 			case spec.KindObjectSet:
 				if req {
 					ft = "ObjectSetDef"
@@ -600,13 +609,36 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 					ft = "*ObjectSetDef"
 				}
 			default:
-				ft = goBaseType(spec.TypeRef{Base: p.Type.Base}, !req)
+				tr := p.Type.ToTypeRef()
+				if tr.Base == spec.TStruct && len(p.Fields) > 0 {
+					st := emitGoStruct(&b, an+goExportedIdent(pn), p.Fields, p.FieldOrder, seen, true)
+					if req {
+						ft = st
+					} else {
+						ft = "*" + st
+					}
+				} else if tr.Base == spec.TArray && tr.Elem != nil && tr.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					st := emitGoStruct(&b, an+goExportedIdent(pn)+"Item", p.Fields, p.FieldOrder, seen, true)
+					ft = "[]" + st
+				} else {
+					ft = goBaseType(tr, !req)
+				}
 			}
+			actParams = append(actParams, goActParam{api: pn, name: goFieldName(pn, taken), typ: ft, req: req})
+		}
+
+		if dep := deprecationNote(at.Status, at.DeprecatedReason, at.ReplacedBy, at.SunsetAt); dep != "" {
+			fmt.Fprintf(&b, "\n// %sParams holds parameters for ActionType %s.\n//\n// Deprecated: %s\n", an, name, strings.ReplaceAll(dep, "\n", " "))
+		} else {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "type %sParams struct {\n", an)
+		for _, p := range actParams {
 			omit := ""
-			if !req {
+			if !p.req {
 				omit = ",omitempty"
 			}
-			fmt.Fprintf(&b, "\t%s %s `json:%s`\n", goFieldName(pn, taken), ft, quote(pn+omit))
+			fmt.Fprintf(&b, "\t%s %s `json:%s`\n", p.name, p.typ, quote(p.api+omit))
 		}
 		b.WriteString("}\n")
 	}

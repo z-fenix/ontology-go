@@ -1396,6 +1396,66 @@ function VertexScenarioInner({
                         </div>
                       </div>
 
+                      {/* Linked Cross-Ontology Child Scenarios */}
+                      {(detail.linkedScenarios ?? []).length > 0 && (
+                        <div
+                          className="rounded-lg border p-3 flex flex-col gap-2"
+                          style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                          data-testid="linked-cross-ontology-scenarios-panel"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[11.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                              {t("kineticFederationAndParams.linkedScenariosTitle")}
+                            </span>
+                            <Badge tone="ai" mono className="text-[10px]">
+                              {t("kineticFederationAndParams.linkedAtomicCommitBadge")}
+                            </Badge>
+                          </div>
+                          <div className="text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                            {t("kineticFederationAndParams.linkedScenariosHint")}
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {(detail.linkedScenarios ?? []).map((child) => (
+                              <div
+                                key={child.scenarioId}
+                                className="rounded-md border px-2.5 py-2 flex flex-col gap-1 text-[11px]"
+                                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                                data-testid={`linked-child-scenario-${child.ontology}`}
+                              >
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <strong className="font-mono-num" style={{ color: "var(--accent-text)" }}>
+                                    {child.ontology}
+                                  </strong>
+                                  <div className="flex items-center gap-1">
+                                    <Badge tone="neutral" mono className="text-[10px]">
+                                      {t("kineticFederationAndParams.linkedChildBaseVersion", {
+                                        version: child.baseOntologyVersion,
+                                      })}
+                                    </Badge>
+                                    <Badge
+                                      tone={
+                                        child.status === "COMMITTED"
+                                          ? "green"
+                                          : child.status === "PENDING_APPROVAL"
+                                            ? "amber"
+                                            : "blue"
+                                      }
+                                      mono
+                                      className="text-[10px]"
+                                    >
+                                      {child.status}
+                                    </Badge>
+                                  </div>
+                                </div>
+                                <div className="font-mono-num text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                                  {child.scenarioId}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Execution Steps Summary */}
                       {(detail.steps ?? []).length > 0 && (
                         <div>

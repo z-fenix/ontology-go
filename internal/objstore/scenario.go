@@ -48,21 +48,23 @@ var (
 
 // ScenarioMeta is the header row in edits.scenario.
 type ScenarioMeta struct {
-	ScenarioID       string     `json:"scenarioId"`
-	Ontology         string     `json:"ontology"`
-	BranchName       string     `json:"branchName,omitempty"`
-	ParentScenarioID string     `json:"parentScenarioId,omitempty"`
-	Visibility       string     `json:"visibility,omitempty"` // PRIVATE (default) | SHARED | ORG
-	BaseOntologyVer  int64      `json:"baseOntologyVersion"`
-	Name             string     `json:"name"`
-	Description      string     `json:"description,omitempty"`
-	Status           string     `json:"status"`
-	CreatedBy        string     `json:"createdBy"`
-	ApprovedBy       string     `json:"approvedBy,omitempty"`
-	CommitActionRID  string     `json:"commitActionRid,omitempty"`
-	CreatedAt        time.Time  `json:"createdAt"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
-	CommittedAt      *time.Time `json:"committedAt,omitempty"`
+	ScenarioID           string     `json:"scenarioId"`
+	Ontology             string     `json:"ontology"`
+	BranchName           string     `json:"branchName,omitempty"`
+	ParentScenarioID     string     `json:"parentScenarioId,omitempty"`
+	ParentOntology       string     `json:"parentOntology,omitempty"`
+	IsCrossOntologyChild bool       `json:"isCrossOntologyChild,omitempty"`
+	Visibility           string     `json:"visibility,omitempty"` // PRIVATE (default) | SHARED | ORG
+	BaseOntologyVer      int64      `json:"baseOntologyVersion"`
+	Name                 string     `json:"name"`
+	Description          string     `json:"description,omitempty"`
+	Status               string     `json:"status"`
+	CreatedBy            string     `json:"createdBy"`
+	ApprovedBy           string     `json:"approvedBy,omitempty"`
+	CommitActionRID      string     `json:"commitActionRid,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
+	CommittedAt          *time.Time `json:"committedAt,omitempty"`
 }
 
 // ScenarioShare grants collaborative access to a Scenario for a USER or GROUP.
@@ -233,6 +235,9 @@ type ScenarioStore interface {
 	// without it. It fails with ErrScenarioState unless the scenario still has exactly the steps in expect.
 	RemoveScenarioAction(ctx context.Context, ontology, scenarioID string, seq int64, expect []int64, later []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error)
 	SaveRebasedScenario(ctx context.Context, ontology, scenarioID string, expectBaseOntVer int64, steps []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error)
+	EnsureCrossOntologyChildScenario(ctx context.Context, parent ScenarioMeta, targetOntology string, targetBaseVer int64) (*ScenarioRecord, error)
+	ListCrossOntologyChildScenarios(ctx context.Context, parentOntology, parentScenarioID string) ([]*ScenarioRecord, error)
+	GetCrossOntologyChildScenario(ctx context.Context, parentScenarioID, targetOntology string) (*ScenarioRecord, error)
 }
 
 type scenarioOverlayCtxKey struct{}
@@ -784,10 +789,10 @@ func (s *PGScenarioStore) CreateScenario(ctx context.Context, meta ScenarioMeta)
 	}
 	var approvedBy, commitRID *string
 	err := s.DB.QueryRow(ctx, `
-		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
-		orgID, meta.ScenarioID, meta.Ontology, meta.BranchName, parentPtr, meta.Visibility, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
+		orgID, meta.ScenarioID, meta.Ontology, meta.BranchName, parentPtr, meta.ParentOntology, meta.IsCrossOntologyChild, meta.Visibility, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
 	).Scan(&meta.CreatedAt, &meta.UpdatedAt, &approvedBy, &commitRID, &meta.CommittedAt)
 	if err != nil {
 		return nil, err
@@ -810,17 +815,17 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 	)
 	if createdBy != "" {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
-			WHERE org_id = $1 AND ontology = $2 AND created_by = $3
+			WHERE org_id = $1 AND ontology = $2 AND created_by = $3 AND is_cross_ontology_child = FALSE
 			ORDER BY created_at DESC`, orgID, ontology, createdBy)
 	} else {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
-			WHERE org_id = $1 AND ontology = $2
+			WHERE org_id = $1 AND ontology = $2 AND is_cross_ontology_child = FALSE
 			ORDER BY created_at DESC`, orgID, ontology)
 	}
 	if err != nil {
@@ -841,7 +846,7 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 	var m ScenarioMeta
 	var parentID, approvedBy, commitRID *string
-	err := scan(&m.ScenarioID, &m.Ontology, &m.BranchName, &parentID, &m.Visibility, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
+	err := scan(&m.ScenarioID, &m.Ontology, &m.BranchName, &parentID, &m.ParentOntology, &m.IsCrossOntologyChild, &m.Visibility, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
 		&m.CreatedBy, &approvedBy, &commitRID, &m.CreatedAt, &m.UpdatedAt, &m.CommittedAt)
 	if err != nil {
 		return ScenarioMeta{}, err
@@ -864,7 +869,7 @@ func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error) {
 	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
-		SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		SELECT scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 		       approved_by, commit_action_rid, created_at, updated_at, committed_at
 		FROM edits.scenario
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan)
@@ -1093,7 +1098,7 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 		    updated_at = now(),
 		    committed_at = CASE WHEN $4 = 'COMMITTED' THEN now() ELSE committed_at END
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status = ANY($7::text[])
-		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, newStatus, appPtr, cidPtr, expectStatuses).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1132,7 +1137,7 @@ func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontolog
 		    updated_at = now()
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND base_ontology_ver = $4
 		  AND status IN ('OPEN', 'PENDING_APPROVAL', 'BRANCH_MERGED')
-		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, expectVer, newVer).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1208,7 +1213,7 @@ func (m *MemScenarioStore) ListScenarios(_ context.Context, ontology, createdBy 
 	defer m.mu.Unlock()
 	out := []ScenarioMeta{}
 	for _, r := range m.records {
-		if r.Meta.Ontology != ontology {
+		if r.Meta.Ontology != ontology || r.Meta.IsCrossOntologyChild {
 			continue
 		}
 		if createdBy != "" && r.Meta.CreatedBy != createdBy {

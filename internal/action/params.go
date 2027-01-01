@@ -189,12 +189,12 @@ func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[stri
 			}
 			rp.objectSetSpecs[name] = osSpec
 		default:
-			cv, err := coerce(p.Type.Base, v)
+			cv, err := coerceParam(ont, p, v)
 			if err != nil {
 				add("INVALID_PARAMETER", name, "%v", err)
 				continue
 			}
-			prop := &spec.Property{Constraints: p.Constraints, ValueType: p.ValueType}
+			prop := &spec.Property{Type: p.Type.ToTypeRef(), Constraints: p.Constraints, ValueType: p.ValueType, Fields: p.Fields}
 			if err := checkProperty(ont, prop, cv); err != nil {
 				add("INVALID_PARAMETER", name, "%v", err)
 				continue

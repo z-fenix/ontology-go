@@ -217,6 +217,9 @@ var AllowedReadOnlyLogicTools = map[string]bool{
 type FunctionType struct {
 	RID              string                    `json:"rid,omitempty"`
 	APIName          string                    `json:"apiName"`
+	SourceOntology   string                    `json:"sourceOntology,omitempty"`
+	ImportAlias      string                    `json:"importAlias,omitempty"`
+	RemoteAPIName    string                    `json:"remoteApiName,omitempty"`
 	Kind             FunctionKind              `json:"kind,omitempty"`
 	DisplayName      string                    `json:"displayName"`
 	Description      string                    `json:"description,omitempty"`
@@ -246,6 +249,9 @@ func (ft *FunctionType) EffectiveKind() FunctionKind {
 
 // IsLLM reports whether ft is a declarative read-only AIP Logic (kind: llm) function.
 func (ft *FunctionType) IsLLM() bool { return ft.EffectiveKind() == FunctionKindLLM }
+
+// IsFederated reports whether ft is a cross-ontology FunctionType imported from an upstream ontology (FD004).
+func (ft *FunctionType) IsFederated() bool { return ft != nil && ft.SourceOntology != "" }
 
 // AllowedWebhooks returns the deduplicated list of webhook names this FunctionType may call.
 func (ft *FunctionType) AllowedWebhooks() []string {

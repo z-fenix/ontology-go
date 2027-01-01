@@ -22,12 +22,29 @@ const (
 // ParamType is the resolved type of an action parameter.
 type ParamType struct {
 	Kind       ParamKind `json:"kind"`
-	Base       BaseType  `json:"base,omitempty"`       // primitive
-	ObjectType string    `json:"objectType,omitempty"` // objectRef / objectRefList
+	Base       BaseType  `json:"base,omitempty"`       // primitive, spatial, struct, array
+	Elem       *TypeRef  `json:"elem,omitempty"`       // array<T>
+	Precision  int       `json:"precision,omitempty"`  // decimal(p,s)
+	Scale      int       `json:"scale,omitempty"`      // decimal(p,s)
+	ObjectType string    `json:"objectType,omitempty"` // objectRef / objectRefList / objectSet
 	// Interface is set instead of ObjectType for objectRef<@Name> / objectRefList<@Name>: the
 	// reference may point to an object of ANY type implementing interface Name, not one fixed
 	// type. The wire value must then carry its own concrete type (Spec 7.2).
 	Interface string `json:"interface,omitempty"`
+}
+
+// ToTypeRef converts a non-object-reference ParamType into its full TypeRef representation.
+func (p ParamType) ToTypeRef() TypeRef {
+	tr := TypeRef{
+		Base:      p.Base,
+		Elem:      p.Elem,
+		Precision: p.Precision,
+		Scale:     p.Scale,
+	}
+	if tr.Base == TDecimal && tr.Precision == 0 {
+		tr.Precision, tr.Scale = 38, 9
+	}
+	return tr
 }
 
 // String renders a canonical human/wire label for ParamType.
@@ -49,6 +66,12 @@ func (p ParamType) String() string {
 		}
 		return "objectSet<" + p.ObjectType + ">"
 	default:
+		if p.Base == TArray && p.Elem != nil {
+			return "array<" + p.Elem.String() + ">"
+		}
+		if p.Base == TDecimal && p.Precision > 0 && !(p.Precision == 38 && p.Scale == 9) {
+			return fmt.Sprintf("decimal(%d,%d)", p.Precision, p.Scale)
+		}
 		if p.Base != "" {
 			return string(p.Base)
 		}
@@ -92,6 +115,8 @@ type ActionParam struct {
 	DefaultFromFunction *ParamDefaultFromFunction `json:"defaultFromFunction,omitempty"`
 	ValueType           string                    `json:"valueType,omitempty"`
 	Constraints         Constraints               `json:"constraints"`
+	Fields              map[string]*StructField   `json:"fields,omitempty"`
+	FieldOrder          []string                  `json:"fieldOrder,omitempty"`
 	VisibleWhen         string                    `json:"visibleWhen,omitempty"`
 	OptionsFrom         *ParamOptionsFrom         `json:"optionsFrom,omitempty"`
 	Pos                 SourcePos                 `json:"-"`
@@ -288,6 +313,9 @@ func (sr *SystemReader) Covers(other *SystemReader) bool {
 type ActionType struct {
 	RID                string                  `json:"rid,omitempty"`
 	APIName            string                  `json:"apiName"`
+	SourceOntology     string                  `json:"sourceOntology,omitempty"`
+	ImportAlias        string                  `json:"importAlias,omitempty"`
+	RemoteAPIName      string                  `json:"remoteApiName,omitempty"`
 	DisplayName        string                  `json:"displayName"`
 	Description        string                  `json:"description,omitempty"`
 	I18n               I18nMap                 `json:"i18n,omitempty"`
@@ -313,6 +341,9 @@ type ActionType struct {
 	Undoable *bool     `yaml:"undoable,omitempty" json:"undoable,omitempty"`
 	Pos      SourcePos `json:"-"`
 }
+
+// IsFederated reports whether a is a cross-ontology ActionType imported from an upstream ontology (FD004).
+func (a *ActionType) IsFederated() bool { return a != nil && a.SourceOntology != "" }
 
 // IsUndoable reports whether committed runs of this action type allow Undo (defaults to true).
 func (a *ActionType) IsUndoable() bool {

@@ -570,10 +570,8 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					}
 				}
 			case d.Expr != nil:
-				for _, arg := range d.Expr.Args {
-					if arg.Property != "" {
-						addEdge("prop:"+otName+"."+arg.Property, propID, "DERIVES_EXPR")
-					}
+				for _, propRef := range d.Expr.ReferencedProperties() {
+					addEdge("prop:"+otName+"."+propRef, propID, "DERIVES_EXPR")
 				}
 			}
 			// Cross-ontology derived property sources (FD003): anchor federated upstream property nodes and link edges.

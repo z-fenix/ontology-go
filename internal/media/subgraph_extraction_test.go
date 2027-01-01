@@ -159,7 +159,7 @@ func TestValidateSubgraphBlueprintAndReplayExtractionWithRowBBoxes(t *testing.T)
 
 // A draft is committed as one action batch, which also holds the root action.
 func TestSubgraphExtractionKeepsRowsWithinOneActionBatch(t *testing.T) {
-	const batchLimit = 100
+	const batchLimit = MaxSubgraphChildRows + 1
 	ont := buildSubgraphTestOntology()
 	doc := &Document{ID: "doc_po_long", Filename: "long-order.md", ContentType: "text/markdown", FileExt: ".md"}
 	blueprint := &SubgraphBlueprint{

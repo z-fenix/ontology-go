@@ -305,6 +305,15 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 			ValueType: rp.ValueType, Constraints: rp.Constraints,
 			VisibleWhen: rp.VisibleWhen, OptionsFrom: rp.OptionsFrom, Pos: posOf(f, e.key)}
 		ap.Type = c.parseParamType(f, e.val, pp, rp.Type)
+		if ap.Type.Kind == KindPrimitive {
+			ap.Fields, ap.FieldOrder = c.compileStructFieldsWithCode("AT022", f, e.val, pp, ap.Type.ToTypeRef(), 1)
+			if ap.Default != nil {
+				c.checkActionParamDefault(posOf(f, e.val), pp+".default", ap)
+			}
+		} else if fieldNode(e.val, "fields") != nil {
+			c.errf("AT022", fieldPos(f, e.val, "fields"), pp+".fields",
+				"fields can only be declared when type is struct or array<struct> (got %s)", ap.Type)
+		}
 		if ap.OptionsFrom != nil {
 			of := ap.OptionsFrom
 			targetOT, ok := c.out.ObjectTypes[of.ObjectType]
@@ -354,9 +363,10 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 }
 
 var (
-	reActionMustacheToken = regexp.MustCompile(`\{\{([^}]*)\}\}`)
-	reActionParamPath     = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
-	reActionIdentToken    = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	reActionMustacheToken   = regexp.MustCompile(`\{\{([^}]*)\}\}`)
+	reActionParamPath       = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?$`)
+	reActionParamDottedPath = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*))?$`)
+	reActionIdentToken      = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 )
 
 func (c *compiler) hasActionTypeNamed(name string) bool {
@@ -379,36 +389,67 @@ func (c *compiler) validateActionParamTemplateRefs(code string, pos SourcePos, p
 	}
 	for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
 		inner := strings.TrimSpace(m[1])
-		parsed := reActionParamPath.FindStringSubmatch(inner)
+		parsed := reActionParamDottedPath.FindStringSubmatch(inner)
 		if parsed == nil {
-			c.errf(code, pos, path, "template %q must reference {{param}} or {{objParam.prop}}", m[0])
+			c.errf(code, pos, path, "template %q must reference {{param}}, {{objParam.prop}}, {{structParam.field}}, or {{geoParam.lat}}", m[0])
 			continue
 		}
-		refName, propName := parsed[1], parsed[2]
+		refName, rest := parsed[1], parsed[2]
 		refParam := at.Parameters[refName]
 		if refParam == nil {
 			c.errf(code, pos, path, "references unknown parameter %q%s", refName, didYouMean(refName, at.ParamOrder))
 			continue
 		}
-		if propName == "" {
+		if rest == "" {
 			continue
 		}
-		if refParam.Type.Kind != KindObjectRef {
-			c.errf(code, pos, path, "parameter %q is not an objectRef and cannot access property %q", refName, propName)
-			continue
+		subPath := strings.Split(rest, ".")
+		c.validateActionParamSubpath(code, pos, path, refParam, subPath)
+	}
+}
+
+func (c *compiler) validateActionParamSubpath(code string, pos SourcePos, path string, refParam *ActionParam, subPath []string) (*StructField, bool) {
+	switch {
+	case refParam.Type.Kind == KindObjectRef:
+		if len(subPath) != 1 {
+			c.errf(code, pos, path, "objectRef parameter %q only supports single-hop property access in this context (got %q)", refParam.APIName, strings.Join(subPath, "."))
+			return nil, false
 		}
+		propName := subPath[0]
 		if propName == "pk" {
-			continue
+			return nil, true
 		}
 		if refParam.Type.ObjectType != "" {
 			if refOT := c.out.ObjectTypes[refParam.Type.ObjectType]; refOT != nil && refOT.Properties[propName] == nil {
-				c.errf(code, pos, path, "property %q not found on %s (parameter %q)%s", propName, refOT.APIName, refName, didYouMean(propName, refOT.PropertyOrder))
+				c.errf(code, pos, path, "property %q not found on %s (parameter %q)%s", propName, refOT.APIName, refParam.APIName, didYouMean(propName, refOT.PropertyOrder))
+				return nil, false
 			}
 		} else if refParam.Type.Interface != "" {
 			if iface := c.out.InterfaceTypes[refParam.Type.Interface]; iface != nil && iface.Properties[propName] == nil {
-				c.errf(code, pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refName, didYouMean(propName, iface.PropertyOrder))
+				c.errf(code, pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refParam.APIName, didYouMean(propName, iface.PropertyOrder))
+				return nil, false
 			}
 		}
+		return nil, true
+	case refParam.Type.Kind == KindPrimitive && refParam.Type.Base == TStruct:
+		if len(refParam.Fields) == 0 {
+			return nil, true // untyped struct allows arbitrary dotted paths
+		}
+		sf, ok := LookupStructField(refParam.Fields, subPath)
+		if !ok {
+			c.errf("AT022", pos, path, "struct parameter %q has no declared field %q", refParam.APIName, strings.Join(subPath, "."))
+			return nil, false
+		}
+		return sf, true
+	case refParam.Type.Kind == KindPrimitive && refParam.Type.Base == TGeoPoint:
+		if len(subPath) != 1 || (subPath[0] != "lat" && subPath[0] != "lon") {
+			c.errf("AT022", pos, path, "geopoint parameter %q only supports .lat or .lon (got %q)", refParam.APIName, strings.Join(subPath, "."))
+			return nil, false
+		}
+		return &StructField{APIName: subPath[0], Type: TypeRef{Base: TDouble}}, true
+	default:
+		c.errf(code, pos, path, "parameter %q of type %s cannot access sub-field %q", refParam.APIName, refParam.Type, strings.Join(subPath, "."))
+		return nil, false
 	}
 }
 
@@ -453,7 +494,9 @@ func (c *compiler) checkSubmissionCriteria(f string, n *yaml.Node, p string, at 
 		ft := c.out.FunctionTypes[ref]
 		switch {
 		case ft == nil:
-			if c.hasActionTypeNamed(ref) {
+			if c.checkImportedKineticRef(pos, fnPath+".ref", "functionType", ref) {
+				// FD004 already reported
+			} else if c.hasActionTypeNamed(ref) {
 				c.errf("AT016", pos, fnPath+".ref",
 					"validation criterion cannot bind write actionType %q; only hosted read-only functionTypes are allowed", ref)
 			} else {
@@ -517,33 +560,21 @@ func (c *compiler) validateCriterionFunctionParamTemplate(pos SourcePos, path st
 	for _, m := range reActionMustacheToken.FindAllStringSubmatch(raw, -1) {
 		inner := strings.TrimSpace(m[1])
 		inner = strings.TrimPrefix(inner, "params.")
-		parsed := reActionParamPath.FindStringSubmatch(inner)
+		parsed := reActionParamDottedPath.FindStringSubmatch(inner)
 		if parsed == nil {
-			c.errf("AT016", pos, path, "template %q must reference {{params.param}}, {{params.objParam.prop}}, {{param}}, or {{objParam.prop}}", m[0])
+			c.errf("AT016", pos, path, "template %q must reference {{params.param}}, {{params.objParam.prop}}, {{param}}, {{objParam.prop}}, or {{structParam.field}}", m[0])
 			continue
 		}
-		refName, propName := parsed[1], parsed[2]
+		refName, rest := parsed[1], parsed[2]
 		refParam := at.Parameters[refName]
 		if refParam == nil {
 			c.errf("AT016", pos, path, "references unknown action parameter %q%s", refName, didYouMean(refName, at.ParamOrder))
 			continue
 		}
-		if propName == "" || propName == "pk" {
+		if rest == "" || rest == "pk" {
 			continue
 		}
-		if refParam.Type.Kind != KindObjectRef {
-			c.errf("AT016", pos, path, "parameter %q is not an objectRef and cannot access property %q", refName, propName)
-			continue
-		}
-		if refParam.Type.ObjectType != "" {
-			if refOT := c.out.ObjectTypes[refParam.Type.ObjectType]; refOT != nil && refOT.Properties[propName] == nil {
-				c.errf("AT016", pos, path, "property %q not found on %s (parameter %q)%s", propName, refOT.APIName, refName, didYouMean(propName, refOT.PropertyOrder))
-			}
-		} else if refParam.Type.Interface != "" {
-			if iface := c.out.InterfaceTypes[refParam.Type.Interface]; iface != nil && iface.Properties[propName] == nil {
-				c.errf("AT016", pos, path, "property %q not found on interface %s (parameter %q)%s", propName, iface.APIName, refName, didYouMean(propName, iface.PropertyOrder))
-			}
-		}
+		c.validateActionParamSubpath("AT016", pos, path, refParam, strings.Split(rest, "."))
 	}
 }
 
@@ -562,7 +593,9 @@ func (c *compiler) checkActionDefaultFunctionsAndSections(f string, n *yaml.Node
 		}
 		fn := c.out.FunctionTypes[fnName]
 		if fn == nil {
-			if c.hasActionTypeNamed(fnName) {
+			if c.checkImportedKineticRef(ap.Pos, dp+".function", "functionType", fnName) {
+				// FD004 already reported
+			} else if c.hasActionTypeNamed(fnName) {
 				c.errf("AT015", ap.Pos, dp+".function",
 					"parameter %q defaultFromFunction cannot bind write actionType %q; only read-only functionTypes are allowed", pn, fnName)
 			} else {
@@ -831,11 +864,220 @@ func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType
 		return ParamType{Kind: KindObjectSet, ObjectType: m[1]}
 	}
 	tr, err := ParseTypeRef(s)
-	if err != nil || (!tr.Base.IsScalar() && tr.Base != TAttachment && tr.Base != TMediaReference) {
-		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I>; got %q", s)
+	if err != nil || !isAllowedActionParamType(tr) {
+		c.errf("AT002", posOf(f, n), p,
+			"parameter type must be a scalar, geopoint, geoshape, struct, array<scalar|geopoint|geoshape|attachment|mediaReference|struct>, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I>; got %q", s)
 		return ParamType{Kind: KindPrimitive, Base: TString}
 	}
-	return ParamType{Kind: KindPrimitive, Base: tr.Base}
+	return ParamType{
+		Kind:      KindPrimitive,
+		Base:      tr.Base,
+		Elem:      tr.Elem,
+		Precision: tr.Precision,
+		Scale:     tr.Scale,
+	}
+}
+
+func isAllowedActionParamType(tr TypeRef) bool {
+	if tr.Base.IsScalar() {
+		return true
+	}
+	switch tr.Base {
+	case TAttachment, TMediaReference, TGeoPoint, TGeoShape, TStruct:
+		return true
+	case TArray:
+		if tr.Elem == nil {
+			return false
+		}
+		eb := tr.Elem.Base
+		return eb.IsScalar() || eb == TGeoPoint || eb == TGeoShape || eb == TAttachment || eb == TMediaReference || eb == TStruct
+	}
+	return false
+}
+
+func isComplexOrSpatialBase(b BaseType) bool {
+	return b == TStruct || b == TArray || b == TGeoPoint || b == TGeoShape
+}
+
+func (c *compiler) checkActionParamDefault(pos SourcePos, path string, ap *ActionParam) {
+	if ap == nil || ap.Default == nil || ap.Type.Kind != KindPrimitive {
+		return
+	}
+	switch ap.Type.Base {
+	case TStruct:
+		m, ok := ap.Default.(map[string]any)
+		if !ok {
+			c.errf("AT022", pos, path, "default for struct parameter %q must be a mapping", ap.APIName)
+			return
+		}
+		c.checkDefaultStructMap(pos, path, ap.Fields, m)
+	case TArray:
+		sl, ok := ap.Default.([]any)
+		if !ok {
+			c.errf("AT022", pos, path, "default for %s parameter %q must be a list", ap.Type, ap.APIName)
+			return
+		}
+		if ap.Type.Elem != nil && ap.Type.Elem.Base == TStruct {
+			for i, item := range sl {
+				m, ok := item.(map[string]any)
+				if !ok {
+					c.errf("AT022", pos, fmt.Sprintf("%s[%d]", path, i), "element %d of array<struct> default must be a mapping", i)
+					continue
+				}
+				c.checkDefaultStructMap(pos, fmt.Sprintf("%s[%d]", path, i), ap.Fields, m)
+			}
+		}
+	case TGeoPoint:
+		m, ok := ap.Default.(map[string]any)
+		if !ok {
+			c.errf("AT022", pos, path, "default for geopoint parameter %q must be a {lat, lon} mapping", ap.APIName)
+			return
+		}
+		if _, hasLat := m["lat"]; !hasLat {
+			c.errf("AT022", pos, path, "geopoint default for %q requires lat", ap.APIName)
+		}
+		if _, hasLon := m["lon"]; !hasLon {
+			c.errf("AT022", pos, path, "geopoint default for %q requires lon", ap.APIName)
+		}
+	case TGeoShape:
+		m, ok := ap.Default.(map[string]any)
+		if !ok {
+			c.errf("AT022", pos, path, "default for geoshape parameter %q must be a GeoJSON geometry object", ap.APIName)
+			return
+		}
+		if t, _ := m["type"].(string); strings.TrimSpace(t) == "" {
+			c.errf("AT022", pos, path, "geoshape default for %q requires a GeoJSON type field", ap.APIName)
+		}
+	}
+}
+
+func (c *compiler) checkDefaultStructMap(pos SourcePos, path string, fields map[string]*StructField, m map[string]any) {
+	if len(fields) == 0 {
+		return
+	}
+	for k, v := range m {
+		sf, ok := fields[k]
+		if !ok {
+			c.errf("AT022", pos, path+"."+k, "default contains undeclared struct field %q", k)
+			continue
+		}
+		if sf.Type.Base == TStruct && len(sf.Fields) > 0 && v != nil {
+			sub, ok := v.(map[string]any)
+			if !ok {
+				c.errf("AT022", pos, path+"."+k, "nested struct field %q default must be a mapping", k)
+				continue
+			}
+			c.checkDefaultStructMap(pos, path+"."+k, sf.Fields, sub)
+		}
+	}
+}
+
+// checkActionSetTemplateTypes validates struct/geopoint dotted field paths and whole-expression type
+// compatibility when assigning complex or spatial action parameters to ObjectType/InterfaceType properties (AT022).
+func (c *compiler) checkActionSetTemplateTypes(pos SourcePos, path string, at *ActionType, targetProp *Property, raw string) {
+	if targetProp == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(raw)
+	// 1. Validate any dotted struct/geopoint references inside templates (e.g. {{addr.city}}, {{loc.lat}}).
+	for _, m := range reActionMustacheToken.FindAllStringSubmatch(trimmed, -1) {
+		inner := strings.TrimSpace(m[1])
+		parsed := reActionParamDottedPath.FindStringSubmatch(inner)
+		if parsed == nil || parsed[2] == "" {
+			continue
+		}
+		ap := at.Parameters[parsed[1]]
+		if ap == nil || ap.Type.Kind != KindPrimitive {
+			continue
+		}
+		if ap.Type.Base == TStruct || ap.Type.Base == TGeoPoint {
+			c.validateActionParamSubpath("AT022", pos, path, ap, strings.Split(parsed[2], "."))
+		}
+	}
+
+	// 2. If the entire template is a bare {{param}} or {{param.sub.path}}, check complex/spatial compatibility.
+	if !strings.HasPrefix(trimmed, "{{") || !strings.HasSuffix(trimmed, "}}") || countSub(trimmed, "{{") != 1 || countSub(trimmed, "}}") != 1 {
+		return
+	}
+	inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+	parsed := reActionParamDottedPath.FindStringSubmatch(inner)
+	if parsed == nil {
+		return
+	}
+	ap := at.Parameters[parsed[1]]
+	if ap == nil || ap.Type.Kind != KindPrimitive {
+		return
+	}
+	srcTR := ap.Type.ToTypeRef()
+	srcFields := ap.Fields
+	if parsed[2] != "" {
+		if ap.Type.Base != TStruct && ap.Type.Base != TGeoPoint {
+			return
+		}
+		sf, ok := c.validateActionParamSubpath("AT022", pos, path, ap, strings.Split(parsed[2], "."))
+		if !ok || sf == nil {
+			return
+		}
+		srcTR = sf.Type
+		srcFields = sf.Fields
+	}
+
+	tgtTR := targetProp.Type
+	if !isComplexOrSpatialBase(srcTR.Base) && !isComplexOrSpatialBase(tgtTR.Base) {
+		return
+	}
+	// Allow string-typed parameters for legacy JSON coercion only if source is string? No: strict AT022
+	// for mismatched complex/spatial assignments, except allow TString parameter into TArray/TStruct only when non-complex?
+	// Check: if source is complex/spatial, target MUST match! If target is complex/spatial and source is scalar, reject!
+	if srcTR.Base != tgtTR.Base {
+		c.errf("AT022", pos, path, "property %q expects %s, but template %q evaluates to %s", targetProp.APIName, tgtTR, raw, srcTR)
+		return
+	}
+	switch srcTR.Base {
+	case TArray:
+		if srcTR.Elem != nil && tgtTR.Elem != nil {
+			sameBase := srcTR.Elem.Base == tgtTR.Elem.Base || (srcTR.Elem.Base.IsNumeric() && tgtTR.Elem.Base.IsNumeric())
+			if !sameBase {
+				c.errf("AT022", pos, path, "property %q expects %s, but template %q evaluates to %s", targetProp.APIName, tgtTR, raw, srcTR)
+				return
+			}
+			if srcTR.Elem.Base == TStruct && len(srcFields) > 0 && len(targetProp.Fields) > 0 {
+				if err := actionStructFieldsCompatible(srcFields, targetProp.Fields); err != nil {
+					c.errf("AT022", pos, path, "array<struct> assignment to %q is incompatible: %v", targetProp.APIName, err)
+				}
+			}
+		}
+	case TStruct:
+		if len(srcFields) > 0 && len(targetProp.Fields) > 0 {
+			if err := actionStructFieldsCompatible(srcFields, targetProp.Fields); err != nil {
+				c.errf("AT022", pos, path, "struct assignment to %q is incompatible: %v", targetProp.APIName, err)
+			}
+		}
+	}
+}
+
+func actionStructFieldsCompatible(src, tgt map[string]*StructField) error {
+	for name, sf := range src {
+		tf := tgt[name]
+		if tf == nil {
+			return fmt.Errorf("source field %q does not exist on target struct", name)
+		}
+		same := sf.Type.String() == tf.Type.String() || (sf.Type.Base.IsNumeric() && tf.Type.Base.IsNumeric())
+		if !same {
+			return fmt.Errorf("field %q has type %s, target expects %s", name, sf.Type, tf.Type)
+		}
+		if len(sf.Fields) > 0 && len(tf.Fields) > 0 {
+			if err := actionStructFieldsCompatible(sf.Fields, tf.Fields); err != nil {
+				return fmt.Errorf("field %q: %w", name, err)
+			}
+		}
+	}
+	for name, tf := range tgt {
+		if tf.Required && src[name] == nil {
+			return fmt.Errorf("missing required target struct field %q", name)
+		}
+	}
+	return nil
 }
 
 func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *ActionType, raws []rawRule) {
@@ -945,6 +1187,7 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			assigned[prop] = true
 			checkWebhookRespRefs(ppath+"."+prop, set[prop])
 			checkRuleRefsInExpr(ppath+"."+prop, set[prop], pr)
+			c.checkActionSetTemplateTypes(posOf(f, n), ppath+"."+prop, at, pr, set[prop])
 			if templateChecker != nil {
 				if err := templateChecker(at, set[prop]); err != nil {
 					c.errf("AT004", posOf(f, n), ppath+"."+prop, "invalid value template: %v", err)
@@ -994,6 +1237,7 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			}
 			checkWebhookRespRefs(ppath+"."+prop, set[prop])
 			checkRuleRefsInExpr(ppath+"."+prop, set[prop], nil)
+			c.checkActionSetTemplateTypes(posOf(f, n), ppath+"."+prop, at, ip, set[prop])
 			if templateChecker != nil {
 				if err := templateChecker(at, set[prop]); err != nil {
 					c.errf("AT004", posOf(f, n), ppath+"."+prop, "invalid value template: %v", err)

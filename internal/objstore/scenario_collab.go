@@ -56,11 +56,11 @@ func (s *PGScenarioStore) ListVisibleScenarios(ctx context.Context, ontology, us
 		groups = []string{}
 	}
 	rows, err := s.DB.Query(ctx, `
-		SELECT s.scenario_id, s.ontology, s.branch_name, s.parent_scenario_id, s.visibility,
+		SELECT s.scenario_id, s.ontology, s.branch_name, s.parent_scenario_id, s.parent_ontology, s.is_cross_ontology_child, s.visibility,
 		       s.base_ontology_ver, s.name, s.description, s.status, s.created_by,
 		       s.approved_by, s.commit_action_rid, s.created_at, s.updated_at, s.committed_at
 		FROM edits.scenario s
-		WHERE s.org_id = $1 AND s.ontology = $2
+		WHERE s.org_id = $1 AND s.ontology = $2 AND s.is_cross_ontology_child = FALSE
 		  AND (
 		    s.created_by = $3
 		    OR s.visibility = 'ORG'
@@ -185,7 +185,7 @@ func (s *PGScenarioStore) UpdateScenarioVisibility(ctx context.Context, ontology
 		UPDATE edits.scenario
 		SET visibility = $4, updated_at = now()
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3
-		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, vis).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -404,7 +404,7 @@ func (s *PGScenarioStore) ForkScenario(ctx context.Context, ontology, parentScen
 	}
 	orgID := tenant.OrgFrom(ctx)
 	parentMeta, err := scanScenarioMeta(tx.QueryRow(ctx, `
-		SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		SELECT scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by,
 		       approved_by, commit_action_rid, created_at, updated_at, committed_at
 		FROM edits.scenario
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3
@@ -431,10 +431,10 @@ func (s *PGScenarioStore) ForkScenario(ctx context.Context, ontology, parentScen
 
 	var approvedBy, commitRID *string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7, $8, $9, $10, $11, $12)
 		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
-		orgID, childMeta.ScenarioID, childMeta.Ontology, childMeta.BranchName, childMeta.ParentScenarioID,
+		orgID, childMeta.ScenarioID, childMeta.Ontology, childMeta.BranchName, childMeta.ParentScenarioID, "",
 		childMeta.Visibility, childMeta.BaseOntologyVer, childMeta.Name, childMeta.Description, childMeta.Status, childMeta.CreatedBy,
 	).Scan(&childMeta.CreatedAt, &childMeta.UpdatedAt, &approvedBy, &commitRID, &childMeta.CommittedAt)
 	if err != nil {
@@ -741,7 +741,7 @@ func (m *MemScenarioStore) ListVisibleScenarios(_ context.Context, ontology, use
 	defer m.mu.Unlock()
 	out := []ScenarioMeta{}
 	for _, r := range m.records {
-		if r.Meta.Ontology != ontology {
+		if r.Meta.Ontology != ontology || r.Meta.IsCrossOntologyChild {
 			continue
 		}
 		visible := includeAll || r.Meta.CreatedBy == userID || r.Meta.Visibility == ScenarioVisibilityOrg
@@ -1034,4 +1034,211 @@ func (m *MemScenarioStore) RemoveScenarioAction(ctx context.Context, ontology, s
 	r.Actions = slices.DeleteFunc(r.Actions, func(a ScenarioActionEntry) bool { return a.Seq == seq })
 	m.mu.Unlock()
 	return m.SaveRebasedScenario(ctx, ontology, scenarioID, 0, later, overlay)
+}
+
+// ---------- Cross-Ontology Linked Child Scenarios ----------
+
+// EnsureCrossOntologyChildScenario atomically looks up or creates the 1:1 linked child scenario on
+// targetOntology for a parent scenario, inheriting visibility, creator, and shares.
+func (s *PGScenarioStore) EnsureCrossOntologyChildScenario(ctx context.Context, parent ScenarioMeta, targetOntology string, targetBaseVer int64) (*ScenarioRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
+	targetOntology = strings.TrimSpace(targetOntology)
+	if parent.ScenarioID == "" || targetOntology == "" {
+		return nil, ErrScenarioNotFound
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	candidateID := NewScenarioID()
+	name := strings.TrimSpace(parent.Name)
+	if name == "" {
+		name = "Scenario"
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO edits.scenario
+			(org_id, scenario_id, ontology, branch_name, parent_scenario_id, parent_ontology, is_cross_ontology_child, visibility, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, 'main', $4, $5, TRUE, $6, $7, $8, $9, 'OPEN', $10)
+		ON CONFLICT (org_id, parent_scenario_id, ontology)
+		WHERE parent_scenario_id IS NOT NULL AND is_cross_ontology_child = TRUE
+		DO NOTHING`,
+		orgID, candidateID, targetOntology, parent.ScenarioID, parent.Ontology,
+		normalizeScenarioVisibility(parent.Visibility), targetBaseVer, name+" ("+targetOntology+")", parent.Description, parent.CreatedBy,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var childID string
+	err = tx.QueryRow(ctx, `
+		SELECT scenario_id FROM edits.scenario
+		WHERE org_id = $1 AND parent_scenario_id = $2 AND ontology = $3 AND is_cross_ontology_child = TRUE`,
+		orgID, parent.ScenarioID, targetOntology).Scan(&childID)
+	if err != nil {
+		return nil, err
+	}
+	// Sync explicit shares from parent to linked child so collaborators see the linked overlay cleanly.
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO edits.scenario_share (id, org_id, scenario_id, subject_type, subject_id, role, granted_by)
+		SELECT 'sh_' || substr(md5($2 || ':' || subject_type || ':' || subject_id), 1, 16),
+		       org_id, $2, subject_type, subject_id, role, granted_by
+		FROM edits.scenario_share
+		WHERE org_id = $1 AND scenario_id = $3
+		ON CONFLICT (org_id, scenario_id, subject_type, subject_id) DO UPDATE SET role = EXCLUDED.role`,
+		orgID, childID, parent.ScenarioID)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return s.GetScenario(ctx, targetOntology, childID)
+}
+
+// ListCrossOntologyChildScenarios loads all linked cross-ontology child scenarios for parentScenarioID ordered by ontology.
+func (s *PGScenarioStore) ListCrossOntologyChildScenarios(ctx context.Context, parentOntology, parentScenarioID string) ([]*ScenarioRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
+	rows, err := s.DB.Query(ctx, `
+		SELECT scenario_id, ontology
+		FROM edits.scenario
+		WHERE org_id = $1 AND parent_scenario_id = $2 AND ($3 = '' OR parent_ontology = $3) AND is_cross_ontology_child = TRUE
+		ORDER BY ontology ASC`, orgID, parentScenarioID, parentOntology)
+	if err != nil {
+		return nil, err
+	}
+	type pair struct{ id, ont string }
+	var pairs []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.id, &p.ont); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		pairs = append(pairs, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]*ScenarioRecord, 0, len(pairs))
+	for _, p := range pairs {
+		rec, err := s.GetScenario(ctx, p.ont, p.id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+// GetCrossOntologyChildScenario resolves the linked child scenario on targetOntology for parentScenarioID.
+func (s *PGScenarioStore) GetCrossOntologyChildScenario(ctx context.Context, parentScenarioID, targetOntology string) (*ScenarioRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var childID string
+	err := s.DB.QueryRow(ctx, `
+		SELECT scenario_id FROM edits.scenario
+		WHERE org_id = $1 AND parent_scenario_id = $2 AND ontology = $3 AND is_cross_ontology_child = TRUE`,
+		orgID, parentScenarioID, targetOntology).Scan(&childID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetScenario(ctx, targetOntology, childID)
+}
+
+func (m *MemScenarioStore) EnsureCrossOntologyChildScenario(_ context.Context, parent ScenarioMeta, targetOntology string, targetBaseVer int64) (*ScenarioRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.Meta.IsCrossOntologyChild && r.Meta.ParentScenarioID == parent.ScenarioID && r.Meta.Ontology == targetOntology {
+			return cloneMemScenarioRecord(r), nil
+		}
+	}
+	now := time.Now().UTC()
+	childID := NewScenarioID()
+	name := strings.TrimSpace(parent.Name)
+	if name == "" {
+		name = "Scenario"
+	}
+	meta := ScenarioMeta{
+		ScenarioID:           childID,
+		Ontology:             targetOntology,
+		BranchName:           tenant.DefaultBranch,
+		ParentScenarioID:     parent.ScenarioID,
+		ParentOntology:       parent.Ontology,
+		IsCrossOntologyChild: true,
+		Visibility:           normalizeScenarioVisibility(parent.Visibility),
+		BaseOntologyVer:      targetBaseVer,
+		Name:                 name + " (" + targetOntology + ")",
+		Description:          parent.Description,
+		Status:               ScenarioOpen,
+		CreatedBy:            parent.CreatedBy,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+	rec := &ScenarioRecord{
+		Meta: meta,
+		Overlay: &ScenarioOverlay{
+			ScenarioID: childID,
+			Objects:    map[string]map[string]ScenarioObjectOverlay{},
+			Links:      map[string][]ScenarioLinkOverlay{},
+		},
+	}
+	m.records[childID] = rec
+	if sh := m.shares[parent.ScenarioID]; len(sh) > 0 {
+		cp := make([]ScenarioShare, len(sh))
+		for i, item := range sh {
+			item.ScenarioID = childID
+			cp[i] = item
+		}
+		m.shares[childID] = cp
+	}
+	return cloneMemScenarioRecord(rec), nil
+}
+
+func (m *MemScenarioStore) ListCrossOntologyChildScenarios(_ context.Context, parentOntology, parentScenarioID string) ([]*ScenarioRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*ScenarioRecord
+	for _, r := range m.records {
+		if !r.Meta.IsCrossOntologyChild || r.Meta.ParentScenarioID != parentScenarioID {
+			continue
+		}
+		if parentOntology != "" && r.Meta.ParentOntology != parentOntology {
+			continue
+		}
+		out = append(out, cloneMemScenarioRecord(r))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Meta.Ontology < out[j].Meta.Ontology })
+	return out, nil
+}
+
+func (m *MemScenarioStore) GetCrossOntologyChildScenario(_ context.Context, parentScenarioID, targetOntology string) (*ScenarioRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.Meta.IsCrossOntologyChild && r.Meta.ParentScenarioID == parentScenarioID && r.Meta.Ontology == targetOntology {
+			return cloneMemScenarioRecord(r), nil
+		}
+	}
+	return nil, ErrScenarioNotFound
+}
+
+func cloneMemScenarioRecord(r *ScenarioRecord) *ScenarioRecord {
+	actions := make([]ScenarioActionEntry, len(r.Actions))
+	for i, a := range r.Actions {
+		a.Parameters = cloneProps(a.Parameters)
+		a.Edits = append([]Edit(nil), a.Edits...)
+		if len(a.PlannedEffects) > 0 {
+			a.PlannedEffects = append(json.RawMessage(nil), a.PlannedEffects...)
+		}
+		actions[i] = a
+	}
+	return &ScenarioRecord{
+		Meta:    r.Meta,
+		Actions: actions,
+		Overlay: r.Overlay.Clone(),
+	}
 }

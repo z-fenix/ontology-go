@@ -1142,13 +1142,37 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		return backendResult(backend.Validate(ctx, h, at.APIName, params)), nil
 	}
 	if strings.HasPrefix(name, functionPrefix) {
-		ft := ont.FunctionTypes[strings.TrimPrefix(name, functionPrefix)]
+		raw := strings.TrimPrefix(name, functionPrefix)
+		ft := ont.FunctionTypes[raw]
+		if ft == nil {
+			ft = ont.FunctionTypes[strings.ReplaceAll(raw, "__", ".")]
+		}
+		if ft == nil {
+			for _, cand := range ont.FunctionTypes {
+				if encodeKineticToolName(functionPrefix, cand.APIName) == name {
+					ft = cand
+					break
+				}
+			}
+		}
 		if ft != nil && ft.AI.ExposeToAgents {
 			return backendResult(backend.ExecuteFunction(ctx, h, ft.APIName, args)), nil
 		}
 	}
 	if strings.HasPrefix(name, actionPrefix) {
-		at := ont.ActionTypes[strings.TrimPrefix(name, actionPrefix)]
+		raw := strings.TrimPrefix(name, actionPrefix)
+		at := ont.ActionTypes[raw]
+		if at == nil {
+			at = ont.ActionTypes[strings.ReplaceAll(raw, "__", ".")]
+		}
+		if at == nil {
+			for _, cand := range ont.ActionTypes {
+				if encodeKineticToolName(actionPrefix, cand.APIName) == name {
+					at = cand
+					break
+				}
+			}
+		}
 		if at != nil && at.AI.ExposeToAgents {
 			return s.runAction(ctx, backend, h, p, at, name, args, inputs, state, caps)
 		}

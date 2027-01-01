@@ -159,9 +159,30 @@ func (e *Engine) ValidateScenarioInvariants(ctx context.Context, ontology, scena
 	if err != nil {
 		return nil, err
 	}
-	checks, err := e.evaluateScenarioInvariants(branchCtx, ont, rec.Overlay, actor, false)
+	children, err := e.loadLinkedChildStates(branchCtx, ontology, scenarioID, actor)
 	if err != nil {
 		return nil, err
+	}
+	evalCtx := branchCtx
+	if len(children) > 0 {
+		fedOverlays := make(map[string]*objstore.ScenarioOverlay, 1+len(children))
+		fedOverlays[ont.APIName] = rec.Overlay
+		for _, ch := range children {
+			fedOverlays[ch.ont.APIName] = ch.rec.Overlay
+		}
+		evalCtx = objstore.WithFederatedScenarioOverlays(branchCtx, fedOverlays)
+	}
+	checks, err := e.evaluateScenarioInvariants(evalCtx, ont, rec.Overlay, actor, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, ch := range children {
+		chCtx := objstore.WithFederatedScenarioOverlays(ch.ctx, objstore.FederatedScenarioOverlaysFromContext(evalCtx))
+		childChecks, cerr := e.evaluateScenarioInvariants(chCtx, ch.ont, ch.rec.Overlay, actor, false)
+		if cerr != nil {
+			return nil, cerr
+		}
+		checks = append(checks, childChecks...)
 	}
 	res := &ValidateScenarioInvariantsResult{
 		ScenarioID:      scenarioID,

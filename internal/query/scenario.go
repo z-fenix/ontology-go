@@ -49,6 +49,11 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 		return nil, apperr.New(http.StatusNotImplemented, "SCENARIOS_UNAVAILABLE", "scenarios are not configured on this service")
 	}
 	rec, err := s.Scenarios.GetScenario(ctx, ontology, scenarioID)
+	if errors.Is(err, objstore.ErrScenarioNotFound) {
+		if childRec, cerr := s.Scenarios.GetCrossOntologyChildScenario(ctx, scenarioID, ontology); cerr == nil && childRec != nil {
+			rec, err = childRec, nil
+		}
+	}
 	if err != nil {
 		if errors.Is(err, objstore.ErrScenarioNotFound) {
 			return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
@@ -134,7 +139,37 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 					})
 			}
 		}
-		return objstore.WithScenarioOverlay(ctx, rec.Overlay), nil
+		outCtx := objstore.WithScenarioOverlay(ctx, rec.Overlay)
+		parentID := rec.Meta.ScenarioID
+		parentOnt := rec.Meta.Ontology
+		if rec.Meta.IsCrossOntologyChild && rec.Meta.ParentScenarioID != "" {
+			parentID = rec.Meta.ParentScenarioID
+			if rec.Meta.ParentOntology != "" {
+				parentOnt = rec.Meta.ParentOntology
+			}
+		}
+		fedOverlays := map[string]*objstore.ScenarioOverlay{}
+		if rec.Meta.IsCrossOntologyChild && rec.Meta.ParentScenarioID != "" && rec.Meta.ParentOntology != "" {
+			if pRec, perr := s.Scenarios.GetScenario(ctx, rec.Meta.ParentOntology, rec.Meta.ParentScenarioID); perr == nil && pRec != nil &&
+				(pRec.Meta.Status == objstore.ScenarioOpen || pRec.Meta.Status == objstore.ScenarioPendingApproval) {
+				fedOverlays[rec.Meta.ParentOntology] = pRec.Overlay
+			}
+		}
+		if children, cerr := s.Scenarios.ListCrossOntologyChildScenarios(ctx, parentOnt, parentID); cerr == nil {
+			for _, cRec := range children {
+				if cRec == nil || cRec.Meta.Ontology == ontology {
+					continue
+				}
+				if cRec.Meta.Status != objstore.ScenarioOpen && cRec.Meta.Status != objstore.ScenarioPendingApproval {
+					continue
+				}
+				fedOverlays[cRec.Meta.Ontology] = cRec.Overlay
+			}
+		}
+		if len(fedOverlays) > 0 {
+			outCtx = objstore.WithFederatedScenarioOverlays(outCtx, fedOverlays)
+		}
+		return outCtx, nil
 	case objstore.ScenarioCommitted:
 		// Edits are already materialized in baseline obj.*; read baseline directly to avoid double-applying.
 		return ctx, nil
@@ -170,7 +205,17 @@ func (m *memOverlayStore) GetMany(ctx context.Context, ont *spec.CompiledOntolog
 	if err != nil {
 		return nil, err
 	}
-	return objstore.OverlayGetMany(base, m.ov, refs), nil
+	merged := objstore.OverlayGetMany(base, m.ov, refs)
+	if ont != nil {
+		for _, o := range merged {
+			if o != nil {
+				if ot := ont.ObjectTypes[o.Ref.Type]; ot != nil {
+					objstore.PopulateExprDerivedProps(ot, o.Props)
+				}
+			}
+		}
+	}
+	return merged, nil
 }
 
 func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int) ([]*objstore.Object, error) {

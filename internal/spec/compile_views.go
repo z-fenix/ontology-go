@@ -257,8 +257,10 @@ func (c *compiler) compileObjectView(l located[ObjectView]) {
 	}
 	for _, act := range ov.Actions {
 		if c.out.ActionTypes[act] == nil {
-			c.errf("VW002", fieldPos(f, n, "actions"), p+".actions",
-				"objectView %q references unknown actionType %q%s", ov.APIName, act, didYouMean(act, keys(c.out.ActionTypes)))
+			if !c.checkImportedKineticRef(fieldPos(f, n, "actions"), p+".actions", "actionType", act) {
+				c.errf("VW002", fieldPos(f, n, "actions"), p+".actions",
+					"objectView %q references unknown actionType %q%s", ov.APIName, act, didYouMean(act, keys(c.out.ActionTypes)))
+			}
 		}
 	}
 	for i, ts := range ov.TimeSeriesCharts {
@@ -465,8 +467,10 @@ func (c *compiler) validateObjectViewTabs(f string, n *yaml.Node, p string, ov O
 		}
 		for _, act := range tab.Actions {
 			if c.out.ActionTypes[act] == nil {
-				c.errf("VW017", fieldPos(f, n, "tabs"), tp+".actions",
-					"objectView %q tab %q references unknown actionType %q%s", ov.APIName, tab.ID, act, didYouMean(act, keys(c.out.ActionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, n, "tabs"), tp+".actions", "actionType", act) {
+					c.errf("VW017", fieldPos(f, n, "tabs"), tp+".actions",
+						"objectView %q tab %q references unknown actionType %q%s", ov.APIName, tab.ID, act, didYouMean(act, keys(c.out.ActionTypes)))
+				}
 			}
 		}
 	}
@@ -590,7 +594,9 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 				c.errf("VW009", fieldPos(f, n, "variables"), vp+".function",
 					"function variable %q must declare a read-only function name", v.Name)
 			} else if c.out.FunctionTypes[fnName] == nil {
-				if c.out.ActionTypes[fnName] != nil {
+				if c.checkImportedKineticRef(fieldPos(f, n, "variables"), vp+".function", "functionType", fnName) {
+					// FD004 already reported
+				} else if c.out.ActionTypes[fnName] != nil {
 					c.errf("VW009", fieldPos(f, n, "variables"), vp+".function",
 						"function variable %q cannot bind write actionType %q; derived variables must bind read-only functionTypes", v.Name, fnName)
 				} else {
@@ -985,8 +991,10 @@ func (c *compiler) validateWorkshopWidget(
 	if w.ActionType != "" {
 		at := c.out.ActionTypes[w.ActionType]
 		if at == nil {
-			c.errf("VW003", fieldPos(f, n, field), wp+".actionType",
-				"widget %q references unknown actionType %q%s", w.ID, w.ActionType, didYouMean(w.ActionType, keys(c.out.ActionTypes)))
+			if !c.checkImportedKineticRef(fieldPos(f, n, field), wp+".actionType", "actionType", w.ActionType) {
+				c.errf("VW003", fieldPos(f, n, field), wp+".actionType",
+					"widget %q references unknown actionType %q%s", w.ID, w.ActionType, didYouMean(w.ActionType, keys(c.out.ActionTypes)))
+			}
 		} else {
 			if w.StatusParam != "" && at.Parameters[w.StatusParam] == nil {
 				c.errf("VW003", fieldPos(f, n, field), wp+".statusParam",
@@ -1083,8 +1091,10 @@ func (c *compiler) validateWorkshopWidget(
 			}
 			at := c.out.ActionTypes[ba.ActionType]
 			if at == nil {
-				c.errf("VW011", fieldPos(f, n, field), bp+".actionType",
-					"bulkAction %q references unknown actionType %q%s", ba.ID, ba.ActionType, didYouMean(ba.ActionType, keys(c.out.ActionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, n, field), bp+".actionType", "actionType", ba.ActionType) {
+					c.errf("VW011", fieldPos(f, n, field), bp+".actionType",
+						"bulkAction %q references unknown actionType %q%s", ba.ID, ba.ActionType, didYouMean(ba.ActionType, keys(c.out.ActionTypes)))
+				}
 				continue
 			}
 			objParam := at.Parameters[ba.ObjectParam]
@@ -1143,8 +1153,10 @@ func (c *compiler) validateWorkshopWidget(
 			}
 			at := c.out.ActionTypes[ie.ActionType]
 			if at == nil {
-				c.errf("VW011", fieldPos(f, n, field), ip+".actionType",
-					"inlineEdit for %q references unknown actionType %q%s", ie.Property, ie.ActionType, didYouMean(ie.ActionType, keys(c.out.ActionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, n, field), ip+".actionType", "actionType", ie.ActionType) {
+					c.errf("VW011", fieldPos(f, n, field), ip+".actionType",
+						"inlineEdit for %q references unknown actionType %q%s", ie.Property, ie.ActionType, didYouMean(ie.ActionType, keys(c.out.ActionTypes)))
+				}
 				continue
 			}
 			objParam := at.Parameters[ie.ObjectParam]
@@ -1667,8 +1679,10 @@ func (c *compiler) validateWorkshopOperationalQueue(
 		ap := wp + ".queue." + slot
 		at := c.out.ActionTypes[strings.TrimSpace(act.ActionType)]
 		if at == nil {
-			c.errf("VW014", fieldPos(f, n, field), ap+".actionType",
-				"operational_queue %s references unknown actionType %q%s", slot, act.ActionType, didYouMean(act.ActionType, keys(c.out.ActionTypes)))
+			if !c.checkImportedKineticRef(fieldPos(f, n, field), ap+".actionType", "actionType", strings.TrimSpace(act.ActionType)) {
+				c.errf("VW014", fieldPos(f, n, field), ap+".actionType",
+					"operational_queue %s references unknown actionType %q%s", slot, act.ActionType, didYouMean(act.ActionType, keys(c.out.ActionTypes)))
+			}
 			return
 		}
 		objParam := at.Parameters[strings.TrimSpace(act.ObjectParam)]
@@ -1977,16 +1991,20 @@ func (c *compiler) validateWorkshopEvents(
 					"widget %q openDrawer references unknown objectView %q", widgetID, ev.ObjectView)
 			}
 			if ev.ActionType != "" && c.out.ActionTypes[ev.ActionType] == nil {
-				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
-					"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
+				if !c.checkImportedKineticRef(fieldPos(f, n, field), p+".actionType", "actionType", ev.ActionType) {
+					c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+						"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
+				}
 			} else if ev.ActionType != "" && ev.ObjectView == "" {
 				c.checkWorkshopActionObjects(f, n, field, p, "VW007", owner, c.out.ActionTypes[ev.ActionType], ev.ParamBindings, rows, vars)
 			}
 		case "openActionDrawer":
 			at := c.out.ActionTypes[ev.ActionType]
 			if at == nil {
-				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
-					"widget %q openActionDrawer references unknown actionType %q%s", widgetID, ev.ActionType, didYouMean(ev.ActionType, keys(c.out.ActionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, n, field), p+".actionType", "actionType", ev.ActionType) {
+					c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+						"widget %q openActionDrawer references unknown actionType %q%s", widgetID, ev.ActionType, didYouMean(ev.ActionType, keys(c.out.ActionTypes)))
+				}
 			} else {
 				for _, paramName := range keys(ev.ParamBindings) {
 					if at.Parameters[paramName] == nil {
@@ -2010,8 +2028,10 @@ func (c *compiler) validateWorkshopEvents(
 			}
 			at := c.out.ActionTypes[ev.ActionType]
 			if at == nil {
-				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
-					"widget %q %s references unknown actionType %q", widgetID, ev.Kind, ev.ActionType)
+				if !c.checkImportedKineticRef(fieldPos(f, n, field), p+".actionType", "actionType", ev.ActionType) {
+					c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+						"widget %q %s references unknown actionType %q", widgetID, ev.Kind, ev.ActionType)
+				}
 			} else {
 				for paramName := range ev.ParamBindings {
 					if at.Parameters[paramName] == nil {

@@ -246,14 +246,35 @@ func exportFieldForKind(kind string) string {
 		return "sharedProperties"
 	case "interfaceType":
 		return "interfaceTypes"
+	case "actionType":
+		return "actionTypes"
+	case "functionType":
+		return "functionTypes"
 	default:
 		return "objectTypes"
 	}
 }
 
-// compileExports validates ontology.exports (FD001) after all local ValueTypes, SharedProperties,
-// InterfaceTypes, and ObjectTypes are compiled (and before auto-synthesized action log types).
-func (c *compiler) compileExports() {
+// checkImportedKineticRef reports FD004 when ref uses `<alias>.<Name>` syntax for a federated
+// actionType or functionType that was not declared or exported upstream.
+func (c *compiler) checkImportedKineticRef(pos SourcePos, path, kind, ref string) bool {
+	alias, name, hasDot := strings.Cut(ref, ".")
+	if !hasDot {
+		return false
+	}
+	up, ok := c.importByAlias[alias]
+	if !ok {
+		c.errf("FD004", pos, path, "referenced %s %q uses undeclared import alias %q", kind, ref, alias)
+		return true
+	}
+	c.errf("FD004", pos, path, "%s %q is not exported by imported ontology %q (add it to %s ontology.exports.%s)",
+		kind, name, up.APIName, up.APIName, exportFieldForKind(kind))
+	return true
+}
+
+// compileTypeExports validates ontology.exports.{valueTypes,sharedProperties,interfaceTypes,objectTypes} (FD001)
+// after all local ValueTypes, SharedProperties, InterfaceTypes, and ObjectTypes are compiled.
+func (c *compiler) compileTypeExports() {
 	if len(c.ontologies) == 0 {
 		return
 	}
@@ -263,7 +284,7 @@ func (c *compiler) compileExports() {
 	}
 	expNode := fieldNode(first.node, "exports")
 	if expNode != nil {
-		c.checkKeys(first.file, expNode, "ontology.exports", "valueTypes", "sharedProperties", "interfaceTypes", "objectTypes")
+		c.checkKeys(first.file, expNode, "ontology.exports", "valueTypes", "sharedProperties", "interfaceTypes", "objectTypes", "actionTypes", "functionTypes")
 	}
 
 	out := &OntologyExports{}
@@ -331,6 +352,212 @@ func (c *compiler) compileExports() {
 
 	if len(out.ValueTypes) > 0 || len(out.SharedProperties) > 0 || len(out.InterfaceTypes) > 0 || len(out.ObjectTypes) > 0 {
 		c.out.Exports = out
+	}
+}
+
+// compileKineticExports validates ontology.exports.{actionTypes,functionTypes} (FD004) after all local
+// FunctionTypes and ActionTypes are compiled (and before auto-synthesized action log types).
+func (c *compiler) compileKineticExports() {
+	if len(c.ontologies) == 0 {
+		return
+	}
+	first := c.ontologies[0]
+	if first.v.Exports == nil {
+		return
+	}
+	expNode := fieldNode(first.node, "exports")
+	out := c.out.Exports
+	if out == nil {
+		out = &OntologyExports{}
+	}
+
+	var expOT, expIF, expVT []string
+	if out != nil {
+		expOT, expIF, expVT = out.ObjectTypes, out.InterfaceTypes, out.ValueTypes
+	}
+
+	checkRefExported := func(pos SourcePos, ep, ownerKind, ownerName, targetOT, targetIF, vtName string) {
+		if targetOT != "" && !slices.Contains(expOT, targetOT) {
+			c.errf("FD004", pos, ep,
+				"exported %s %q references objectType %q which must also be listed in ontology.exports.objectTypes",
+				ownerKind, ownerName, targetOT)
+		}
+		if targetIF != "" && !slices.Contains(expIF, targetIF) {
+			c.errf("FD004", pos, ep,
+				"exported %s %q references interfaceType %q which must also be listed in ontology.exports.interfaceTypes",
+				ownerKind, ownerName, targetIF)
+		}
+		if vtName != "" && !strings.Contains(vtName, ".") && !slices.Contains(expVT, vtName) {
+			c.errf("FD004", pos, ep,
+				"exported %s %q references valueType %q which must also be listed in ontology.exports.valueTypes",
+				ownerKind, ownerName, vtName)
+		}
+	}
+
+	checkKineticList := func(field string, items []string, validate func(name string, pos SourcePos, ep string) bool) []string {
+		if len(items) == 0 {
+			return nil
+		}
+		seen := map[string]bool{}
+		res := make([]string, 0, len(items))
+		ep := "ontology.exports." + field
+		pos := fieldPos(first.file, expNode, field)
+		for _, raw := range items {
+			name := strings.TrimSpace(raw)
+			if name == "" {
+				c.errf("FD004", pos, ep, "ontology.exports.%s contains empty entry", field)
+				continue
+			}
+			if strings.Contains(name, ".") {
+				c.errf("FD004", pos, ep, "ontology.exports.%s cannot re-export imported asset %q", field, name)
+				continue
+			}
+			if seen[name] {
+				c.errf("FD004", pos, ep, "duplicate entry %q in ontology.exports.%s", name, field)
+				continue
+			}
+			seen[name] = true
+			if !validate(name, pos, ep) {
+				continue
+			}
+			res = append(res, name)
+		}
+		sort.Strings(res)
+		return res
+	}
+
+	out.FunctionTypes = checkKineticList("functionTypes", first.v.Exports.FunctionTypes, func(name string, pos SourcePos, ep string) bool {
+		ft, ok := c.out.FunctionTypes[name]
+		if !ok || ft == nil || ft.IsFederated() {
+			c.errf("FD004", pos, ep, "ontology.exports.functionTypes references unknown local functionType %q", name)
+			return false
+		}
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			if fp == nil {
+				continue
+			}
+			checkRefExported(pos, ep, "functionType", name, fp.Type.ObjectType, fp.Type.Interface, fp.ValueType)
+		}
+		checkRefExported(pos, ep, "functionType", name, ft.Output.Type.ObjectType, ft.Output.Type.Interface, "")
+		return true
+	})
+
+	out.ActionTypes = checkKineticList("actionTypes", first.v.Exports.ActionTypes, func(name string, pos SourcePos, ep string) bool {
+		at, ok := c.out.ActionTypes[name]
+		if !ok || at == nil || at.IsFederated() {
+			c.errf("FD004", pos, ep, "ontology.exports.actionTypes references unknown local actionType %q", name)
+			return false
+		}
+		for _, pn := range at.ParamOrder {
+			ap := at.Parameters[pn]
+			if ap == nil {
+				continue
+			}
+			checkRefExported(pos, ep, "actionType", name, ap.Type.ObjectType, ap.Type.Interface, ap.ValueType)
+		}
+		return true
+	})
+
+	if !out.IsEmpty() {
+		c.out.Exports = out
+	}
+}
+
+// materializeExportedFunctions registers upstream ontologies' exported FunctionTypes under `<alias>.<name>` (FD004).
+func (c *compiler) materializeExportedFunctions() {
+	if c.out.FunctionTypes == nil {
+		c.out.FunctionTypes = map[string]*FunctionType{}
+	}
+	for _, imp := range c.out.Imports {
+		up := c.importByAlias[imp.Alias]
+		if up == nil || up.Exports == nil || len(up.Exports.FunctionTypes) == 0 {
+			continue
+		}
+		for _, fnName := range up.Exports.FunctionTypes {
+			src := up.FunctionTypes[fnName]
+			if src == nil {
+				continue
+			}
+			qname := imp.Alias + "." + fnName
+			cp := *src
+			cp.APIName = qname
+			cp.SourceOntology = up.APIName
+			cp.ImportAlias = imp.Alias
+			cp.RemoteAPIName = fnName
+			cp.ParamOrder = append([]string(nil), src.ParamOrder...)
+			cp.Parameters = make(map[string]*FunctionParam, len(src.Parameters))
+			for pn, fp := range src.Parameters {
+				if fp == nil {
+					continue
+				}
+				fcp := *fp
+				fcp.Fields, fcp.FieldOrder = cloneStructFields(fp.Fields, fp.FieldOrder)
+				if fcp.ValueType != "" && !strings.Contains(fcp.ValueType, ".") && slices.Contains(up.Exports.ValueTypes, fcp.ValueType) {
+					fcp.ValueType = imp.Alias + "." + fcp.ValueType
+				}
+				if fcp.Type.Interface != "" && !strings.Contains(fcp.Type.Interface, ".") && slices.Contains(up.Exports.InterfaceTypes, fcp.Type.Interface) {
+					fcp.Type.Interface = imp.Alias + "." + fcp.Type.Interface
+				}
+				if fcp.Type.ObjectType != "" {
+					c.snapshotImportedObjectType(imp.Alias, up, up.ObjectTypes[fcp.Type.ObjectType])
+				}
+				cp.Parameters[pn] = &fcp
+			}
+			cp.Output.Fields, cp.Output.FieldOrder = cloneStructFields(src.Output.Fields, src.Output.FieldOrder)
+			if cp.Output.Type.Interface != "" && !strings.Contains(cp.Output.Type.Interface, ".") && slices.Contains(up.Exports.InterfaceTypes, cp.Output.Type.Interface) {
+				cp.Output.Type.Interface = imp.Alias + "." + cp.Output.Type.Interface
+			}
+			if cp.Output.Type.ObjectType != "" {
+				c.snapshotImportedObjectType(imp.Alias, up, up.ObjectTypes[cp.Output.Type.ObjectType])
+			}
+			c.out.FunctionTypes[qname] = &cp
+		}
+	}
+}
+
+// materializeExportedActions registers upstream ontologies' exported ActionTypes under `<alias>.<name>` (FD004).
+func (c *compiler) materializeExportedActions() {
+	if c.out.ActionTypes == nil {
+		c.out.ActionTypes = map[string]*ActionType{}
+	}
+	for _, imp := range c.out.Imports {
+		up := c.importByAlias[imp.Alias]
+		if up == nil || up.Exports == nil || len(up.Exports.ActionTypes) == 0 {
+			continue
+		}
+		for _, actName := range up.Exports.ActionTypes {
+			src := up.ActionTypes[actName]
+			if src == nil {
+				continue
+			}
+			qname := imp.Alias + "." + actName
+			cp := *src
+			cp.APIName = qname
+			cp.SourceOntology = up.APIName
+			cp.ImportAlias = imp.Alias
+			cp.RemoteAPIName = actName
+			cp.ParamOrder = append([]string(nil), src.ParamOrder...)
+			cp.Parameters = make(map[string]*ActionParam, len(src.Parameters))
+			for pn, ap := range src.Parameters {
+				if ap == nil {
+					continue
+				}
+				acp := *ap
+				acp.Fields, acp.FieldOrder = cloneStructFields(ap.Fields, ap.FieldOrder)
+				if acp.ValueType != "" && !strings.Contains(acp.ValueType, ".") && slices.Contains(up.Exports.ValueTypes, acp.ValueType) {
+					acp.ValueType = imp.Alias + "." + acp.ValueType
+				}
+				if acp.Type.Interface != "" && !strings.Contains(acp.Type.Interface, ".") && slices.Contains(up.Exports.InterfaceTypes, acp.Type.Interface) {
+					acp.Type.Interface = imp.Alias + "." + acp.Type.Interface
+				}
+				if acp.Type.ObjectType != "" {
+					c.snapshotImportedObjectType(imp.Alias, up, up.ObjectTypes[acp.Type.ObjectType])
+				}
+				cp.Parameters[pn] = &acp
+			}
+			c.out.ActionTypes[qname] = &cp
+		}
 	}
 }
 

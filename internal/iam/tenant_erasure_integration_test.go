@@ -31,6 +31,7 @@ var organizationSeed = []string{
 	`INSERT INTO edits.object_merge_source (org_id, ontology, object_type, source_pk, merge_id, target_pk) VALUES ($1, 'probe', 'Person', 'P-2', $1 || '-merge', 'P-1')`,
 	`INSERT INTO edits.attachment (org_id, attachment_id, ontology, s3_key, filename, status, uploader_id, expires_at) VALUES ($1, $1 || '-att', 'probe', $1 || '/probe/x', 'passport.pdf', 'STAGING', 'alice', now())`,
 	`INSERT INTO edits.scenario (org_id, scenario_id, ontology, base_ontology_ver, status, created_by) VALUES ($1, $1 || '-scn', 'probe', 1, 'OPEN', 'alice')`,
+	`INSERT INTO edits.scenario (org_id, scenario_id, ontology, parent_scenario_id, parent_ontology, is_cross_ontology_child, base_ontology_ver, status, created_by) VALUES ($1, $1 || '-scn-child', 'probe_upstream', $1 || '-scn', 'probe', TRUE, 1, 'OPEN', 'alice')`,
 	`INSERT INTO edits.scenario_object_overlay (org_id, scenario_id, object_type, object_pk, op) VALUES ($1, $1 || '-scn', 'Person', 'P-1', 'MODIFY')`,
 	`INSERT INTO edits.scenario_share (org_id, id, scenario_id, subject_type, subject_id, role, granted_by) VALUES ($1, $1 || '-share', $1 || '-scn', 'USER', 'bob', 'VIEWER', 'alice')`,
 	`INSERT INTO edits.workshop_action_cart (id, org_id, ontology, branch, app_api_name, scenario_id, owner_id, collaborators, items_json, version) VALUES ($1 || '-cart', $1, 'probe', 'main', 'ops_app', '', 'alice', ARRAY['bob'], '[]'::jsonb, 1)`,

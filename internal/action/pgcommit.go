@@ -181,7 +181,15 @@ func (c *PGCommitter) CommitBatch(ctx context.Context, inputs []*CommitInput) ([
 		}
 	}
 	results := make([]*ApplyResult, 0, len(inputs))
+	anyScenario := false
+	ontsByName := map[string]*spec.CompiledOntology{}
 	for _, in := range inputs {
+		if in.ScenarioID != "" {
+			anyScenario = true
+		}
+		if in.Ontology != nil && in.Ontology.APIName != "" {
+			ontsByName[in.Ontology.APIName] = in.Ontology
+		}
 		if err := insertRun(ctx, tx, in, "VALIDATED", nil); err != nil {
 			return nil, err
 		}
@@ -190,6 +198,29 @@ func (c *PGCommitter) CommitBatch(ctx context.Context, inputs []*CommitInput) ([
 			return nil, err
 		}
 		results = append(results, res)
+	}
+	if anyScenario || len(ontsByName) > 1 {
+		names := make([]string, 0, len(ontsByName))
+		for name := range ontsByName {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var failed []ScenarioInvariantCheckResult
+		invCtx := objstore.WithoutScenarioOverlay(ctx)
+		for _, name := range names {
+			checks, ierr := evaluateCrossObjectInvariantsTx(invCtx, tx, ontsByName[name], true)
+			if ierr != nil {
+				return nil, ierr
+			}
+			for _, chk := range checks {
+				if !chk.Passed {
+					failed = append(failed, chk)
+				}
+			}
+		}
+		if len(failed) > 0 {
+			return nil, &ErrScenarioInvariantViolated{Violations: failed}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

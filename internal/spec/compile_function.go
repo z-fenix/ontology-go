@@ -41,20 +41,26 @@ func allowsStructFields(tr TypeRef) bool {
 
 // compileStructFields parses and validates `fields:` on a struct or array<struct> property, parameter, or output (OT020).
 func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string, tr TypeRef, depth int) (map[string]*StructField, []string) {
+	return c.compileStructFieldsWithCode("OT020", f, parentNode, p, tr, depth)
+}
+
+// compileStructFieldsWithCode parses and validates `fields:` on a struct or array<struct> schema using the given error code
+// (OT020 for ObjectType/FunctionType fields, AT022 for ActionParam fields).
+func (c *compiler) compileStructFieldsWithCode(code, f string, parentNode *yaml.Node, p string, tr TypeRef, depth int) (map[string]*StructField, []string) {
 	fieldsNode := fieldNode(parentNode, "fields")
 	if fieldsNode == nil {
 		return nil, nil
 	}
 	if !allowsStructFields(tr) {
-		c.errf("OT020", fieldPos(f, parentNode, "fields"), p+".fields", "fields can only be declared when type is struct or array<struct> (got %s)", tr)
+		c.errf(code, fieldPos(f, parentNode, "fields"), p+".fields", "fields can only be declared when type is struct or array<struct> (got %s)", tr)
 		return nil, nil
 	}
 	if depth > MaxStructDepth {
-		c.errf("OT020", posOf(f, fieldsNode), p+".fields", "struct fields exceed maximum nesting depth %d", MaxStructDepth)
+		c.errf(code, posOf(f, fieldsNode), p+".fields", "struct fields exceed maximum nesting depth %d", MaxStructDepth)
 		return nil, nil
 	}
 	if fieldsNode.Kind != yaml.MappingNode || len(fieldsNode.Content) == 0 {
-		c.errf("OT020", posOf(f, fieldsNode), p+".fields", "fields must be a non-empty mapping of fieldName -> definition")
+		c.errf(code, posOf(f, fieldsNode), p+".fields", "fields must be a non-empty mapping of fieldName -> definition")
 		return nil, nil
 	}
 	fields := map[string]*StructField{}
@@ -63,7 +69,7 @@ func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string
 		name := e.key.Value
 		fp := p + ".fields." + name
 		if !reMemberName.MatchString(name) {
-			c.errf("OT020", posOf(f, e.key), fp, "struct field name %q must match %s", name, reMemberName)
+			c.errf(code, posOf(f, e.key), fp, "struct field name %q must match %s", name, reMemberName)
 			continue
 		}
 		if _, dup := fields[name]; dup {
@@ -80,11 +86,11 @@ func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string
 			}
 		}
 		tr, err := ParseTypeRef(rf.Type)
-		if err != nil || tr.Base == TVector {
+		if err != nil || tr.Base == TVector || tr.Base == TTimeSeries {
 			if err != nil {
-				c.errf("OT020", posOf(f, e.val), fp+".type", "invalid struct field type: %v", err)
+				c.errf(code, posOf(f, e.val), fp+".type", "invalid struct field type: %v", err)
 			} else {
-				c.errf("OT020", posOf(f, e.val), fp+".type", "struct fields cannot have vector type %q", rf.Type)
+				c.errf(code, posOf(f, e.val), fp+".type", "struct fields cannot have type %q", rf.Type)
 			}
 			continue
 		}
@@ -108,7 +114,7 @@ func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string
 			Constraints: rf.Constraints,
 		}
 		if e.val.Kind == yaml.MappingNode {
-			sf.Fields, sf.FieldOrder = c.compileStructFields(f, e.val, fp, tr, depth+1)
+			sf.Fields, sf.FieldOrder = c.compileStructFieldsWithCode(code, f, e.val, fp, tr, depth+1)
 		}
 		fields[name] = sf
 		order = append(order, name)

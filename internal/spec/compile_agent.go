@@ -263,13 +263,18 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 			}
 		}
 		for _, actName := range caps.ActionTypes {
-			if strings.Contains(actName, ".") {
-				c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
-					"cross-ontology actionType %q is forbidden; federated agent capabilities are strictly read-only", actName)
-				continue
-			}
 			act, ok := c.out.ActionTypes[actName]
 			if !ok {
+				if alias, rem, hasDot := strings.Cut(actName, "."); hasDot {
+					if up, aliasOK := c.importByAlias[alias]; !aliasOK {
+						c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
+							"federated actionType %q uses undeclared import alias %q (FD004)", actName, alias)
+					} else {
+						c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
+							"actionType %q is not exported by imported ontology %q (add it to %s ontology.exports.actionTypes, FD004)", rem, up.APIName, up.APIName)
+					}
+					continue
+				}
 				c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
 					"unknown actionType %q%s", actName, didYouMean(actName, keys(c.out.ActionTypes)))
 				continue
@@ -281,6 +286,16 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		}
 		for _, fnName := range caps.FunctionTypes {
 			if _, ok := c.out.FunctionTypes[fnName]; !ok {
+				if alias, rem, hasDot := strings.Cut(fnName, "."); hasDot {
+					if up, aliasOK := c.importByAlias[alias]; !aliasOK {
+						c.errf("AG002", fieldPos(f, cn, "functionTypes"), p+".capabilities.functionTypes",
+							"federated functionType %q uses undeclared import alias %q (FD004)", fnName, alias)
+					} else {
+						c.errf("AG002", fieldPos(f, cn, "functionTypes"), p+".capabilities.functionTypes",
+							"functionType %q is not exported by imported ontology %q (add it to %s ontology.exports.functionTypes, FD004)", rem, up.APIName, up.APIName)
+					}
+					continue
+				}
 				c.errf("AG002", fieldPos(f, cn, "functionTypes"), p+".capabilities.functionTypes",
 					"unknown functionType %q%s", fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
 			}

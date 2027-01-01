@@ -334,7 +334,17 @@ func lookupEvalPropFull(ot *spec.ObjectType, props map[string]any, field string)
 	if p == nil {
 		return nil, spec.TypeRef{}, nil, fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, ot.APIName, field)
 	}
-	return props[field], p.Type, p.Fields, nil
+	if v, ok := props[field]; ok {
+		return v, p.Type, p.Fields, nil
+	}
+	if p.IsDerived() && p.Derived != nil && p.Derived.Expr != nil {
+		v, err := EvalDerivedExpr(ot, props, p)
+		if err != nil {
+			return nil, p.Type, p.Fields, err
+		}
+		return v, p.Type, p.Fields, nil
+	}
+	return nil, p.Type, p.Fields, nil
 }
 
 func cmpValues(base spec.BaseType, a, b any) int {

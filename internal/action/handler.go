@@ -207,9 +207,15 @@ type applyBody struct {
 	SimulatedWebhookResponse map[string]any `json:"simulatedWebhookResponse,omitempty"`
 }
 
+const maxBatchBodyBytes = 16 << 20
+
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	return decodeLimit(w, r, v, 1<<20)
+}
+
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) error {
 	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, 1<<20)); err != nil {
+	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxBytes)); err != nil {
 		return apperr.BadRequest("INVALID_BODY", "cannot read body: %v", err)
 	}
 	dec := json.NewDecoder(&buf)
@@ -415,7 +421,7 @@ func firstCreatedOrModifiedPK(res *ApplyResult) string {
 }
 
 // MaxBatchRequests is the number of requests that applyBatch accepts when Handler.MaxBatch is not set.
-const MaxBatchRequests = 100
+const MaxBatchRequests = 1000
 
 // applyBatch runs each request in its own transaction by default (Spec §7.8), or in a single
 // all-or-nothing PostgreSQL transaction when atomic: true is set. Supports both homogeneous
@@ -431,7 +437,7 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		ReturnEdits bool        `json:"returnEdits,omitempty"`
 		Requests    []applyBody `json:"requests"`
 	}
-	if err := decode(w, r, &body); err != nil {
+	if err := decodeLimit(w, r, &body, maxBatchBodyBytes); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}

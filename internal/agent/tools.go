@@ -221,7 +221,7 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 				desc += " " + ft.AI.AgentHint
 			}
 			tools = append(tools, ToolDef{
-				Name:         "fn_" + ft.APIName,
+				Name:         "fn_" + strings.ReplaceAll(ft.APIName, ".", "__"),
 				Description:  strings.TrimSpace(desc),
 				InputSchema:  objSchema(props, req...),
 				ReadOnly:     true,
@@ -260,7 +260,7 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 				desc += " " + at.AI.AgentHint
 			}
 			tools = append(tools, ToolDef{
-				Name:                     "action_" + at.APIName,
+				Name:                     "action_" + strings.ReplaceAll(at.APIName, ".", "__"),
 				Description:              strings.TrimSpace(desc),
 				InputSchema:              objSchema(props, req...),
 				ReadOnly:                 false,
@@ -908,29 +908,121 @@ func propStr(desc string) map[string]any {
 }
 
 func paramSchema(p *spec.ActionParam) map[string]any {
-	return baseTypeSchema(p.Type.Base, p.Type.ObjectType)
+	switch p.Type.Kind {
+	case spec.KindObjectRef:
+		if p.Type.Interface != "" {
+			return objSchema(map[string]any{
+				"type": propStr("Concrete object type implementing @" + p.Type.Interface),
+				"pk":   propStr("Primary key"),
+			}, "type", "pk")
+		}
+		return propStr("Primary key of " + p.Type.ObjectType)
+	case spec.KindObjectRefList:
+		if p.Type.Interface != "" {
+			return map[string]any{
+				"type": "array",
+				"items": objSchema(map[string]any{
+					"type": propStr("Concrete object type implementing @" + p.Type.Interface),
+					"pk":   propStr("Primary key"),
+				}, "type", "pk"),
+			}
+		}
+		return map[string]any{"type": "array", "items": propStr("Primary key of " + p.Type.ObjectType)}
+	case spec.KindObjectSet:
+		return map[string]any{"type": "object", "description": "Composable ObjectSet AST"}
+	default:
+		return toolTypeRefJSONSchema(p.Type.ToTypeRef(), p.Fields, p.FieldOrder)
+	}
 }
 
 func funcParamSchema(p *spec.FunctionParam) map[string]any {
-	return baseTypeSchema(p.Type.Value.Base, p.Type.ObjectType)
+	switch p.Type.Kind {
+	case spec.FKindObjectRef:
+		if p.Type.Interface != "" {
+			return objSchema(map[string]any{
+				"type": propStr("Concrete object type implementing @" + p.Type.Interface),
+				"pk":   propStr("Primary key"),
+			}, "type", "pk")
+		}
+		return propStr("Primary key of " + p.Type.ObjectType)
+	case spec.FKindObjectRefList:
+		if p.Type.Interface != "" {
+			return map[string]any{
+				"type": "array",
+				"items": objSchema(map[string]any{
+					"type": propStr("Concrete object type implementing @" + p.Type.Interface),
+					"pk":   propStr("Primary key"),
+				}, "type", "pk"),
+			}
+		}
+		return map[string]any{"type": "array", "items": propStr("Primary key of " + p.Type.ObjectType)}
+	case spec.FKindObjectSet:
+		return map[string]any{"type": "object", "description": "Composable ObjectSet AST"}
+	default:
+		return toolTypeRefJSONSchema(p.Type.Value, p.Fields, p.FieldOrder)
+	}
 }
 
-func baseTypeSchema(base spec.BaseType, objectType string) map[string]any {
-	m := map[string]any{}
-	switch base {
+func toolTypeRefJSONSchema(tr spec.TypeRef, fields map[string]*spec.StructField, fieldOrder []string) map[string]any {
+	switch tr.Base {
+	case spec.TGeoPoint:
+		return objSchema(map[string]any{
+			"lat": map[string]any{"type": "number", "minimum": -90, "maximum": 90},
+			"lon": map[string]any{"type": "number", "minimum": -180, "maximum": 180},
+		}, "lat", "lon")
+	case spec.TGeoShape:
+		return objSchema(map[string]any{
+			"type":        map[string]any{"type": "string", "enum": []string{"Point", "LineString", "Polygon", "MultiPolygon"}},
+			"coordinates": map[string]any{},
+		}, "type", "coordinates")
+	case spec.TMediaReference:
+		return objSchema(map[string]any{
+			"mediaSet":   propStr("Media Set apiName or ID"),
+			"documentId": propStr("Document ID"),
+		}, "mediaSet", "documentId")
+	case spec.TStruct:
+		if len(fields) == 0 {
+			return map[string]any{"type": "object"}
+		}
+		order := fieldOrder
+		if len(order) == 0 {
+			for k := range fields {
+				order = append(order, k)
+			}
+			sort.Strings(order)
+		}
+		props := map[string]any{}
+		var req []string
+		for _, fn := range order {
+			sf := fields[fn]
+			if sf == nil {
+				continue
+			}
+			props[fn] = toolTypeRefJSONSchema(sf.Type, sf.Fields, sf.FieldOrder)
+			if sf.Required {
+				req = append(req, fn)
+			}
+		}
+		return objSchema(props, req...)
+	case spec.TArray:
+		elem := map[string]any{"type": "string"}
+		if tr.Elem != nil {
+			if tr.Elem.Base == spec.TStruct {
+				elem = toolTypeRefJSONSchema(*tr.Elem, fields, fieldOrder)
+			} else {
+				elem = toolTypeRefJSONSchema(*tr.Elem, nil, nil)
+			}
+		}
+		return map[string]any{"type": "array", "items": elem}
 	case spec.TInteger, spec.TLong:
-		m["type"] = "integer"
+		return map[string]any{"type": "integer"}
 	case spec.TDouble, spec.TDecimal:
-		m["type"] = "number"
+		return map[string]any{"type": "number"}
 	case spec.TBoolean:
-		m["type"] = "boolean"
+		return map[string]any{"type": "boolean"}
 	default:
-		m["type"] = "string"
+		return map[string]any{"type": "string"}
 	}
-	if objectType != "" {
-		m["description"] = "Primary key of " + objectType
-	}
-	return m
 }
 
 func strArg(m map[string]any, k string) string {

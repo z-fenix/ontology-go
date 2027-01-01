@@ -1032,9 +1032,21 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			var s m
 			switch p.Type.Kind {
 			case spec.KindObjectRef:
-				s = m{"type": "string", "description": "Primary key of a " + p.Type.ObjectType + ".", "x-object-type": p.Type.ObjectType}
+				if p.Type.Interface != "" {
+					s = m{"type": "object", "required": []string{"type", "pk"}, "additionalProperties": false,
+						"properties":  m{"type": m{"type": "string"}, "pk": m{"type": "string"}},
+						"description": "Object reference implementing @" + p.Type.Interface + ".", "x-interface-type": p.Type.Interface}
+				} else {
+					s = m{"type": "string", "description": "Primary key of a " + p.Type.ObjectType + ".", "x-object-type": p.Type.ObjectType}
+				}
 			case spec.KindObjectRefList:
-				s = m{"type": "array", "items": m{"type": "string"}, "description": "Primary keys of " + p.Type.ObjectType + " objects.", "x-object-type": p.Type.ObjectType}
+				if p.Type.Interface != "" {
+					s = m{"type": "array", "items": m{"type": "object", "required": []string{"type", "pk"}, "additionalProperties": false,
+						"properties": m{"type": "string", "pk": m{"type": "string"}}},
+						"description": "Object references implementing @" + p.Type.Interface + ".", "x-interface-type": p.Type.Interface}
+				} else {
+					s = m{"type": "array", "items": m{"type": "string"}, "description": "Primary keys of " + p.Type.ObjectType + " objects.", "x-object-type": p.Type.ObjectType}
+				}
 			case spec.KindObjectSet:
 				target := p.Type.ObjectType
 				if p.Type.Interface != "" {
@@ -1042,7 +1054,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				}
 				s = m{"type": "object", "additionalProperties": true, "description": "Composable ObjectSet AST targeting " + target + ".", "x-object-set-target": target}
 			default:
-				s = valueSchema(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
+				s = valueSchemaWithFields(ont, p.Type.ToTypeRef(), p.Constraints, p.ValueType, p.Fields, p.FieldOrder)
 			}
 			if p.Default != nil {
 				s["default"] = p.Default
@@ -1066,7 +1078,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		schemas[an+"Request"] = m{"type": "object", "required": []string{"parameters"}, "additionalProperties": false, "properties": m{
 			"parameters": ref(an + "Params"), "ontologyVersion": m{"type": "integer", "format": "int64"}, "returnEdits": m{"type": "boolean"}}}
 		schemas[an+"BatchRequest"] = m{"type": "object", "required": []string{"requests"}, "properties": m{
-			"requests": m{"type": "array", "minItems": 1, "maxItems": 100, "items": ref(an + "Request")}}}
+			"requests": m{"type": "array", "minItems": 1, "maxItems": 1000, "items": ref(an + "Request")}}}
 		actionErrors := mergeM(stdErrors(), m{
 			"403": errorResponse("PERMISSION_DENIED."),
 			"409": errorResponse("STALE_OBJECT or IDEMPOTENCY_KEY_REUSED."),

@@ -285,8 +285,14 @@ func exactDecimals() cel.ProgramOption {
 	})
 }
 
-// plainValue replaces the decimals in the result of an expression by what the API and JSON have for them.
+// plainValue replaces CEL ref.Val wrappers and internal decimal wrappers with plain Go/JSON values.
 func plainValue(v any) any {
+	if rv, ok := v.(ref.Val); ok {
+		if rv == nil || rv == types.NullValue {
+			return nil
+		}
+		return plainValue(rv.Value())
+	}
 	switch x := v.(type) {
 	case decimalNumber:
 		return x.Value()
@@ -298,10 +304,34 @@ func plainValue(v any) any {
 			out[k] = plainValue(item)
 		}
 		return out
+	case map[ref.Val]ref.Val:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[fmt.Sprint(plainValue(k))] = plainValue(item)
+		}
+		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, item := range x {
 			out[i] = plainValue(item)
+		}
+		return out
+	case []ref.Val:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = plainValue(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = plainValue(item)
+		}
+		return out
+	case []string:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = item
 		}
 		return out
 	}

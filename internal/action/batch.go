@@ -417,16 +417,15 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	if first.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
 	}
-	ont, err := e.resolveOntology(ctx, first.OntologyVersion)
+	callerOnt, err := e.resolveOntology(ctx, first.OntologyVersion)
 	if err != nil {
 		return nil, err
 	}
 
-	var scenarioRec *objstore.ScenarioRecord
+	var parentScenarioRec *objstore.ScenarioRecord
 	baseCtx := ctx
-	workCtx := ctx
 	if scenarioID != "" {
-		rec, serr := e.loadScenarioForApply(baseCtx, ont, ApplyRequest{
+		rec, serr := e.loadScenarioForApply(baseCtx, callerOnt, ApplyRequest{
 			ScenarioID: scenarioID,
 			Actor:      first.Actor,
 			Mode:       ModeApply,
@@ -434,14 +433,16 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if serr != nil {
 			return nil, serr
 		}
-		scenarioRec = rec
-		workCtx = objstore.WithScenarioOverlay(baseCtx, rec.Overlay)
+		parentScenarioRec = rec
 	}
 
 	type compiledEntry struct {
-		at       *spec.ActionType
-		env      *expr.Env
-		criteria []*expr.Program
+		targetCtx   context.Context
+		targetOnt   *spec.CompiledOntology
+		at          *spec.ActionType
+		env         *expr.Env
+		criteria    []*expr.Program
+		isFederated bool
 	}
 	compiledByAction := map[string]compiledEntry{}
 	seenStepIDs := map[string]int{}
@@ -466,19 +467,27 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 			seenStepIDs[sid] = idx
 		}
 		if _, cached := compiledByAction[actName]; !cached {
-			at, ok := ont.ActionTypes[actName]
-			if !ok {
-				return nil, apperr.New(http.StatusNotFound, "ACTION_TYPE_NOT_FOUND", "action type %q not found", actName).
+			tCtx, tOnt, at, isFed, terr := e.resolveActionTarget(baseCtx, callerOnt, actName, first.Actor)
+			if terr != nil {
+				ae := apperr.As(terr)
+				return nil, apperr.New(ae.HTTPStatus, ae.Code, "%s", ae.Message).
 					WithDetails(map[string]any{"batchIndex": idx})
 			}
 			if hasWriteback(at) {
 				anyWriteback = true
 			}
-			env, criteria, err := e.compiledAction(ont, at)
+			env, criteria, err := e.compiledAction(tOnt, at)
 			if err != nil {
 				return nil, err
 			}
-			compiledByAction[actName] = compiledEntry{at: at, env: env, criteria: criteria}
+			compiledByAction[actName] = compiledEntry{
+				targetCtx:   tCtx,
+				targetOnt:   tOnt,
+				at:          at,
+				env:         env,
+				criteria:    criteria,
+				isFederated: isFed,
+			}
 		}
 	}
 
@@ -493,12 +502,56 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 	}
 
-	baseLoader := e.loader(workCtx)
-	if scenarioRec != nil {
-		baseLoader = e.loaderForOverlay(scenarioRec.Overlay)
+	type ontBatchState struct {
+		baseCtx      context.Context
+		workCtx      context.Context
+		ont          *spec.CompiledOntology
+		scenarioRec  *objstore.ScenarioRecord
+		overlay      *batchOverlayLoader
+		staged       *Engine
+		entries      []objstore.ScenarioActionEntry
+		baselineRefs map[objstore.ObjectRef]bool
 	}
-	overlay := newBatchOverlayLoader(baseLoader)
-	staged := e.withObjects(overlay)
+	ontStates := map[string]*ontBatchState{}
+	ontStateOrder := []string{}
+	getOntState := func(entry compiledEntry) (*ontBatchState, error) {
+		name := entry.targetOnt.APIName
+		if st, ok := ontStates[name]; ok {
+			return st, nil
+		}
+		var scRec *objstore.ScenarioRecord
+		wCtx := entry.targetCtx
+		if parentScenarioRec != nil {
+			if entry.isFederated {
+				childRec, cerr := e.loadOrProvisionChildScenarioForApply(parentScenarioRec, entry.targetCtx, entry.targetOnt, ModeApply)
+				if cerr != nil {
+					return nil, cerr
+				}
+				scRec = childRec
+			} else {
+				scRec = parentScenarioRec
+			}
+			wCtx = objstore.WithScenarioOverlay(entry.targetCtx, scRec.Overlay)
+		}
+		baseLoader := e.loader(wCtx)
+		if scRec != nil {
+			baseLoader = e.loaderForOverlay(scRec.Overlay)
+		}
+		ov := newBatchOverlayLoader(baseLoader)
+		st := &ontBatchState{
+			baseCtx:      entry.targetCtx,
+			workCtx:      wCtx,
+			ont:          entry.targetOnt,
+			scenarioRec:  scRec,
+			overlay:      ov,
+			staged:       e.withObjects(ov),
+			baselineRefs: map[objstore.ObjectRef]bool{},
+		}
+		ontStates[name] = st
+		ontStateOrder = append(ontStateOrder, name)
+		return st, nil
+	}
+
 	stepPKs := newBatchStepPKRegistry()
 
 	var batchID string
@@ -507,10 +560,9 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 	}
 
 	inputs := make([]*CommitInput, 0, len(reqs))
-	scenarioEntries := make([]objstore.ScenarioActionEntry, 0, len(reqs))
 	scenarioResults := make([]*ApplyResult, 0, len(reqs))
-	scenarioBaselineRefs := map[objstore.ObjectRef]bool{}
-	totalTouched := map[objstore.ObjectRef]bool{}
+	stepOnts := make([]*ontBatchState, len(reqs))
+	totalTouched := map[string]bool{}
 
 	for idx, req := range reqs {
 		failAt := func(err error) error {
@@ -526,7 +578,17 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 
 		entry := compiledByAction[strings.TrimSpace(req.ActionType)]
-		at, env, criteria := entry.at, entry.env, entry.criteria
+		st, serr := getOntState(entry)
+		if serr != nil {
+			return nil, failAt(serr)
+		}
+		stepOnts[idx] = st
+		ont, at, env, criteria := entry.targetOnt, entry.at, entry.env, entry.criteria
+		workCtx, overlay, staged, scenarioRec := st.workCtx, st.overlay, st.staged, st.scenarioRec
+
+		if err := staged.checkActionPurpose(ont, at, req.Actor); err != nil {
+			return nil, failAt(err)
+		}
 
 		resolvedInputParams, err := stepPKs.resolveParams(req.Parameters)
 		if err != nil {
@@ -689,11 +751,11 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		}
 		var unknown []objstore.ObjectRef // objects that a function edits without being parameters
 		for i := range edits {
-			totalTouched[edits[i].Ref] = true
-			scenarioBaselineRefs[edits[i].Ref] = true
+			totalTouched[ont.APIName+":"+edits[i].Ref.String()] = true
+			st.baselineRefs[edits[i].Ref] = true
 			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
-				totalTouched[edits[i].Target] = true
-				scenarioBaselineRefs[edits[i].Target] = true
+				totalTouched[ont.APIName+":"+edits[i].Target.String()] = true
+				st.baselineRefs[edits[i].Target] = true
 			}
 			ref := objstore.EditedObject(ont, edits[i])
 			if _, ok := objs[ref]; !ok && edits[i].Op != objstore.OpCreate {
@@ -733,13 +795,13 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 				}
 				effectsRaw = b
 			}
-			keptParams, kerr := e.keepParams(baseCtx, ont, at, resolvedInputParams, sealedMasks)
+			keptParams, kerr := e.keepParams(st.baseCtx, ont, at, resolvedInputParams, sealedMasks)
 			if kerr != nil {
 				return nil, failAt(kerr)
 			}
 			needCopy := needsApproval
-			scenarioEntries = append(scenarioEntries, objstore.ScenarioActionEntry{
-				ScenarioID:       scenarioID,
+			st.entries = append(st.entries, objstore.ScenarioActionEntry{
+				ScenarioID:       scenarioRec.Meta.ScenarioID,
 				ActionRID:        actionRID,
 				ActionType:       at.APIName,
 				ActorID:          req.Actor.ID,
@@ -803,31 +865,44 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		stepPKs.recordEdits(req.StepID, edits)
 	}
 
-	if scenarioRec != nil {
-		baselineRefList := make([]objstore.ObjectRef, 0, len(scenarioBaselineRefs))
-		for ref := range scenarioBaselineRefs {
-			if ref.Type != "" && ref.PK != "" {
-				baselineRefList = append(baselineRefList, ref)
+	if parentScenarioRec != nil {
+		for _, ontName := range ontStateOrder {
+			st := ontStates[ontName]
+			if len(st.entries) == 0 || st.scenarioRec == nil {
+				continue
 			}
-		}
-		var baseline map[objstore.ObjectRef]*objstore.Object
-		if len(baselineRefList) > 0 {
-			loaded, lerr := e.Objects.GetMany(baseCtx, ont, baselineRefList)
-			if lerr != nil {
-				return nil, lerr
+			baselineRefList := make([]objstore.ObjectRef, 0, len(st.baselineRefs))
+			for ref := range st.baselineRefs {
+				if ref.Type != "" && ref.PK != "" {
+					baselineRefList = append(baselineRefList, ref)
+				}
 			}
-			baseline = loaded
-		}
-		if _, err := e.Scenarios.AppendScenarioBatchSerial(baseCtx, ont, scenarioID, scenarioEntries, baseline); err != nil {
-			return nil, mapScenarioErr(err)
+			var baseline map[objstore.ObjectRef]*objstore.Object
+			if len(baselineRefList) > 0 {
+				loaded, lerr := e.Objects.GetMany(st.baseCtx, st.ont, baselineRefList)
+				if lerr != nil {
+					return nil, lerr
+				}
+				baseline = loaded
+			}
+			if _, err := e.Scenarios.AppendScenarioBatchSerial(st.baseCtx, st.ont, st.scenarioRec.Meta.ScenarioID, st.entries, baseline); err != nil {
+				return nil, mapScenarioErr(err)
+			}
 		}
 		if slices.ContainsFunc(reqs, func(r ApplyRequest) bool { return r.ReturnEdits }) {
-			if recAfter, lerr := e.Scenarios.GetScenario(baseCtx, ont.APIName, scenarioID); lerr == nil && recAfter != nil {
-				scCtx := objstore.WithScenarioOverlay(baseCtx, recAfter.Overlay)
-				for i, res := range scenarioResults {
-					if reqs[i].ReturnEdits {
-						_ = e.populateReturnedEdits(scCtx, ont, reqs[i].Actor, res)
+			afterOverlayByOnt := map[string]*objstore.ScenarioOverlay{}
+			for _, ontName := range ontStateOrder {
+				st := ontStates[ontName]
+				if st.scenarioRec != nil {
+					if recAfter, lerr := e.Scenarios.GetScenario(st.baseCtx, st.ont.APIName, st.scenarioRec.Meta.ScenarioID); lerr == nil && recAfter != nil {
+						afterOverlayByOnt[ontName] = recAfter.Overlay
 					}
+				}
+			}
+			for i, res := range scenarioResults {
+				if reqs[i].ReturnEdits && stepOnts[i] != nil {
+					scCtx := objstore.WithScenarioOverlay(stepOnts[i].baseCtx, afterOverlayByOnt[stepOnts[i].ont.APIName])
+					_ = e.populateReturnedEdits(scCtx, stepOnts[i].ont, reqs[i].Actor, res)
 				}
 			}
 		}
@@ -865,9 +940,15 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 				nonWB++
 			}
 		}
-		e.dispatchSideEffects(baseCtx, res.ActionRID, nonWB)
+		stepCtx := baseCtx
+		stepOnt := callerOnt
+		if stepOnts[i] != nil {
+			stepCtx = stepOnts[i].baseCtx
+			stepOnt = stepOnts[i].ont
+		}
+		e.dispatchSideEffects(stepCtx, res.ActionRID, nonWB)
 		if reqs[i].ReturnEdits {
-			if perr := e.populateReturnedEdits(baseCtx, ont, reqs[i].Actor, res); perr != nil {
+			if perr := e.populateReturnedEdits(stepCtx, stepOnt, reqs[i].Actor, res); perr != nil {
 				return nil, perr
 			}
 		}

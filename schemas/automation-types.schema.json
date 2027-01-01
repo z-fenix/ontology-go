@@ -337,7 +337,7 @@
    ],
    "properties": {
     "type": {
-     "$ref": "common.schema.json#/$defs/memberName"
+     "$ref": "common.schema.json#/$defs/qualifiedMemberName"
     },
     "parameters": {
      "type": "object",
@@ -402,7 +402,7 @@
    "additionalProperties": false,
    "required": ["function"],
    "properties": {
-    "function": { "$ref": "common.schema.json#/$defs/memberName" },
+    "function": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
     "parameters": {
      "type": "object",
      "additionalProperties": { "type": "string" }

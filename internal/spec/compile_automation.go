@@ -386,7 +386,9 @@ func (c *compiler) compileAutomationAction(f string, n *yaml.Node, p string, at 
 	an := fieldNode(n, "action")
 	c.checkKeys(f, an, p+".action", "type", "parameters")
 	if _, ok := c.out.ActionTypes[at.Action.Type]; !ok {
-		c.errf("AU004", fieldPos(f, an, "type"), p+".action.type", "unknown action type %q%s", at.Action.Type, didYouMean(at.Action.Type, keys(c.out.ActionTypes)))
+		if !c.checkImportedKineticRef(fieldPos(f, an, "type"), p+".action.type", "actionType", at.Action.Type) {
+			c.errf("AU004", fieldPos(f, an, "type"), p+".action.type", "unknown action type %q%s", at.Action.Type, didYouMean(at.Action.Type, keys(c.out.ActionTypes)))
+		}
 	}
 	for _, name := range keys(at.Action.Parameters) {
 		v := at.Action.Parameters[name]
@@ -567,8 +569,10 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 			if strings.TrimSpace(step.FunctionCall.Function) == "" {
 				c.errf("AU010", fieldPos(f, fnNode, "function"), sp+".functionCall.function", "functionCall.function must not be empty")
 			} else if _, ok := c.out.FunctionTypes[step.FunctionCall.Function]; !ok {
-				c.errf("AU010", fieldPos(f, fnNode, "function"), sp+".functionCall.function",
-					"unknown functionType %q%s", step.FunctionCall.Function, didYouMean(step.FunctionCall.Function, keys(c.out.FunctionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, fnNode, "function"), sp+".functionCall.function", "functionType", step.FunctionCall.Function) {
+					c.errf("AU010", fieldPos(f, fnNode, "function"), sp+".functionCall.function",
+						"unknown functionType %q%s", step.FunctionCall.Function, didYouMean(step.FunctionCall.Function, keys(c.out.FunctionTypes)))
+				}
 			}
 			for _, k := range keys(step.FunctionCall.Parameters) {
 				v := step.FunctionCall.Parameters[k]
@@ -584,8 +588,10 @@ func (c *compiler) compileAutomationEffects(f string, n *yaml.Node, p string, at
 			an := fieldNode(sn, "action")
 			c.checkKeys(f, an, sp+".action", "type", "parameters")
 			if _, ok := c.out.ActionTypes[step.Action.Type]; !ok {
-				c.errf("AU010", fieldPos(f, an, "type"), sp+".action.type",
-					"unknown action type %q%s", step.Action.Type, didYouMean(step.Action.Type, keys(c.out.ActionTypes)))
+				if !c.checkImportedKineticRef(fieldPos(f, an, "type"), sp+".action.type", "actionType", step.Action.Type) {
+					c.errf("AU010", fieldPos(f, an, "type"), sp+".action.type",
+						"unknown action type %q%s", step.Action.Type, didYouMean(step.Action.Type, keys(c.out.ActionTypes)))
+				}
 			}
 			for _, k := range keys(step.Action.Parameters) {
 				v := step.Action.Parameters[k]

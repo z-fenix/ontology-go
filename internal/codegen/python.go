@@ -689,13 +689,28 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			var typ string
 			switch p.Type.Kind {
 			case spec.KindObjectRef:
-				typ = "str"
+				if p.Type.Interface != "" {
+					typ = "Union[ObjectRef, JSONObject]"
+				} else {
+					typ = "str"
+				}
 			case spec.KindObjectRefList:
-				typ = "List[str]"
+				if p.Type.Interface != "" {
+					typ = "Sequence[Union[ObjectRef, JSONObject]]"
+				} else {
+					typ = "Sequence[str]"
+				}
 			case spec.KindObjectSet:
 				typ = "Union[ObjectSetExpr, JSONObject]"
 			default:
-				typ = pyType(ont, spec.TypeRef{Base: p.Type.Base}, p.Constraints, p.ValueType)
+				tr := p.Type.ToTypeRef()
+				if tr.Base == spec.TStruct && len(p.Fields) > 0 {
+					typ = emitPyStruct(&b, ont, an+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				} else if tr.Base == spec.TArray && tr.Elem != nil && tr.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					typ = "Sequence[" + emitPyStruct(&b, ont, an+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen) + "]"
+				} else {
+					typ = pyType(ont, tr, p.Constraints, p.ValueType)
+				}
 			}
 			pname := pyName(pn, taken)
 			taken[pname] = true

@@ -940,41 +940,169 @@ func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, dept
 		}
 
 	case d.Expr != nil:
-		op := strings.ToLower(d.Expr.Op)
-		args := make([]string, 0, len(d.Expr.Args))
-		for _, arg := range d.Expr.Args {
-			if arg.Property != "" {
-				s, err := b.propExprAtDepth(m, alias, arg.Property, depth+1)
-				if err != nil {
-					return "", err
-				}
-				args = append(args, "("+s+")")
-			} else {
-				litSQL, err := b.derivedLiteral(p, op, arg.Literal)
-				if err != nil {
-					return "", err
-				}
-				args = append(args, litSQL)
-			}
-		}
-		switch op {
-		case "add":
-			return "(" + strings.Join(args, " + ") + ")", nil
-		case "sub":
-			return "(" + args[0] + " - " + args[1] + ")", nil
-		case "mul":
-			return "(" + strings.Join(args, " * ") + ")", nil
-		case "div":
-			return fmt.Sprintf("(CASE WHEN %s = 0 THEN NULL ELSE (%s::double precision / %s) END)", args[1], args[0], args[1]), nil
-		case "concat":
-			return "concat(" + strings.Join(args, ", ") + ")", nil
-		case "coalesce":
-			return "COALESCE(" + strings.Join(args, ", ") + ")", nil
-		default:
-			return "", fmt.Errorf("%w: unsupported derived expr op %q", ErrInvalidQuery, op)
-		}
+		return b.compileDerivedExprSQL(m, alias, p, d.Expr, depth)
 	}
 	return "", fmt.Errorf("%w: empty derived spec on %s.%s", ErrInvalidQuery, m.ot.APIName, p.APIName)
+}
+
+func (b *builder) compileDerivedExprSQL(m *tableMeta, alias string, p *spec.Property, expr *spec.DerivedExpr, depth int) (string, error) {
+	op := strings.ToLower(strings.TrimSpace(expr.Op))
+	evalArg := func(arg spec.DerivedOperand, litOp string) (string, error) {
+		if arg.Property != "" {
+			s, err := b.propExprAtDepth(m, alias, arg.Property, depth+1)
+			if err != nil {
+				return "", err
+			}
+			return "(" + s + ")", nil
+		}
+		return b.derivedLiteral(p, litOp, arg.Literal)
+	}
+	numericCast := func(base spec.BaseType) string {
+		switch base {
+		case spec.TInteger:
+			return "::integer"
+		case spec.TLong:
+			return "::bigint"
+		case spec.TDouble:
+			return "::double precision"
+		case spec.TDecimal:
+			return "::numeric"
+		default:
+			return ""
+		}
+	}
+
+	if op == "case" {
+		if len(expr.Cases) == 0 {
+			return "", fmt.Errorf("%w: case derived expr requires at least one branch", ErrInvalidQuery)
+		}
+		var sb strings.Builder
+		sb.WriteString("(CASE")
+		for _, br := range expr.Cases {
+			wp := m.ot.Properties[br.When.Property]
+			if wp == nil {
+				return "", fmt.Errorf("%w: unknown case condition property %s.%s", ErrInvalidQuery, m.ot.APIName, br.When.Property)
+			}
+			lhs, err := b.propExprAtDepth(m, alias, br.When.Property, depth+1)
+			if err != nil {
+				return "", err
+			}
+			cop := strings.ToLower(strings.TrimSpace(br.When.Op))
+			if cop == "" {
+				cop = "eq"
+			}
+			var condSQL string
+			switch cop {
+			case "eq", "neq", "gt", "gte", "lt", "lte":
+				rhs, err := b.bind(wp, br.When.Value)
+				if err != nil {
+					return "", err
+				}
+				sqlOp := map[string]string{"eq": "=", "neq": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[cop]
+				condSQL = fmt.Sprintf("(%s) %s %s", lhs, sqlOp, rhs)
+			case "in":
+				vals := make([]string, 0, len(br.When.Values))
+				for _, v := range br.When.Values {
+					bs, err := b.bind(wp, v)
+					if err != nil {
+						return "", err
+					}
+					vals = append(vals, bs)
+				}
+				condSQL = fmt.Sprintf("(%s) IN (%s)", lhs, strings.Join(vals, ", "))
+			case "isnull":
+				condSQL = fmt.Sprintf("(%s) IS NULL", lhs)
+			case "isnotnull":
+				condSQL = fmt.Sprintf("(%s) IS NOT NULL", lhs)
+			default:
+				return "", fmt.Errorf("%w: unsupported case when op %q", ErrInvalidQuery, br.When.Op)
+			}
+			thenSQL, err := evalArg(br.Then, "case")
+			if err != nil {
+				return "", err
+			}
+			sb.WriteString(" WHEN ")
+			sb.WriteString(condSQL)
+			sb.WriteString(" THEN ")
+			sb.WriteString(thenSQL)
+		}
+		if expr.Else != nil {
+			elseSQL, err := evalArg(*expr.Else, "case")
+			if err != nil {
+				return "", err
+			}
+			sb.WriteString(" ELSE ")
+			sb.WriteString(elseSQL)
+		}
+		sb.WriteString(" END)")
+		return sb.String(), nil
+	}
+
+	args := make([]string, 0, len(expr.Args))
+	for i, arg := range expr.Args {
+		litOp := op
+		if op == "dateadd" && i == 1 {
+			litOp = "add"
+		}
+		s, err := evalArg(arg, litOp)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, s)
+	}
+	switch op {
+	case "add":
+		return "(" + strings.Join(args, " + ") + ")", nil
+	case "sub":
+		return "(" + args[0] + " - " + args[1] + ")", nil
+	case "mul":
+		return "(" + strings.Join(args, " * ") + ")", nil
+	case "div":
+		return fmt.Sprintf("(CASE WHEN %s = 0 THEN NULL ELSE (%s::double precision / %s) END)", args[1], args[0], args[1]), nil
+	case "concat":
+		return "concat(" + strings.Join(args, ", ") + ")", nil
+	case "coalesce":
+		return "COALESCE(" + strings.Join(args, ", ") + ")", nil
+	case "abs":
+		return fmt.Sprintf("(ABS(%s))%s", args[0], numericCast(p.Type.Base)), nil
+	case "round":
+		if len(args) == 2 {
+			return fmt.Sprintf("(ROUND((%s)::numeric, (%s)::integer))%s", args[0], args[1], numericCast(p.Type.Base)), nil
+		}
+		return fmt.Sprintf("(ROUND((%s)::numeric))%s", args[0], numericCast(p.Type.Base)), nil
+	case "datediff":
+		div := 86400.0
+		switch strings.ToLower(strings.TrimSpace(expr.Unit)) {
+		case "second":
+			div = 1.0
+		case "minute":
+			div = 60.0
+		case "hour":
+			div = 3600.0
+		}
+		return fmt.Sprintf("((EXTRACT(EPOCH FROM ((%s)::timestamptz - (%s)::timestamptz)) / %g))%s",
+			args[0], args[1], div, numericCast(p.Type.Base)), nil
+	case "dateadd":
+		unit := "day"
+		switch strings.ToLower(strings.TrimSpace(expr.Unit)) {
+		case "second", "minute", "hour", "day":
+			unit = strings.ToLower(strings.TrimSpace(expr.Unit))
+		}
+		cast := "::timestamptz"
+		if p.Type.Base == spec.TDate {
+			cast = "::date"
+		}
+		return fmt.Sprintf("(((%s)::timestamptz + ((%s)::double precision * INTERVAL '1 %s')))%s",
+			args[0], args[1], unit, cast), nil
+	case "least":
+		return "LEAST(" + strings.Join(args, ", ") + ")", nil
+	case "greatest":
+		return "GREATEST(" + strings.Join(args, ", ") + ")", nil
+	case "nullif":
+		return fmt.Sprintf("NULLIF(%s, %s)", args[0], args[1]), nil
+	default:
+		return "", fmt.Errorf("%w: unsupported derived expr op %q", ErrInvalidQuery, op)
+	}
 }
 
 func (b *builder) propExprAtDepth(m *tableMeta, alias, field string, depth int) (string, error) {
@@ -995,11 +1123,16 @@ func (b *builder) propExprAtDepth(m *tableMeta, alias, field string, depth int) 
 }
 
 func (b *builder) derivedLiteral(targetProp *spec.Property, op string, lit any) (string, error) {
-	if op == "concat" {
+	switch op {
+	case "concat":
 		return b.raw(fmt.Sprint(lit), "::text"), nil
-	}
-	if op == "coalesce" {
+	case "coalesce", "case", "least", "greatest", "nullif":
 		return b.bind(targetProp, lit)
+	case "datediff", "dateadd":
+		if s, ok := lit.(string); ok {
+			return b.raw(s, "::timestamptz"), nil
+		}
+		return "", fmt.Errorf("%w: invalid date literal %v", ErrInvalidQuery, lit)
 	}
 	if n, ok := toInt64(lit); ok {
 		return b.raw(n, "::bigint"), nil

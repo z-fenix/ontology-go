@@ -15,6 +15,7 @@ import (
 
 type fedOntsCtxKey struct{}
 type fedMainOntsCtxKey struct{}
+type fedOverlaysCtxKey struct{}
 
 // WithFederatedOntologies attaches live same-organization compiled ontologies onto ctx so
 // SQL builders can compile direct cross-ontology derived joins and federated queries inside
@@ -52,6 +53,25 @@ func FederatedMainOntologiesFromContext(ctx context.Context) map[string]*spec.Co
 		return nil
 	}
 	v, _ := ctx.Value(fedMainOntsCtxKey{}).(map[string]*spec.CompiledOntology)
+	return v
+}
+
+// WithFederatedScenarioOverlays attaches linked cross-ontology child scenario overlays onto ctx
+// so cross-ontology derived joins and federated reads fuse target-side simulated edits inside SQL.
+func WithFederatedScenarioOverlays(ctx context.Context, overlays map[string]*ScenarioOverlay) context.Context {
+	if len(overlays) == 0 {
+		return ctx
+	}
+	cp := maps.Clone(overlays)
+	return context.WithValue(ctx, fedOverlaysCtxKey{}, cp)
+}
+
+// FederatedScenarioOverlaysFromContext returns linked cross-ontology child scenario overlays on ctx.
+func FederatedScenarioOverlaysFromContext(ctx context.Context) map[string]*ScenarioOverlay {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(fedOverlaysCtxKey{}).(map[string]*ScenarioOverlay)
 	return v
 }
 
@@ -131,11 +151,16 @@ func metaFromImported(imp *spec.ImportedObjectType) (*tableMeta, error) {
 
 func (b *builder) resolveFederatedMeta(targetOnt, targetType string) (*tableMeta, error) {
 	if upOnt := b.fedOnts[targetOnt]; upOnt != nil {
-		return metaForOntology(upOnt, targetOnt, targetType, FederatedVisKey(targetOnt, targetType), nil)
+		return metaForOntology(upOnt, targetOnt, targetType, FederatedVisKey(targetOnt, targetType), b.fedOverlays[targetOnt])
 	}
 	if b.ont != nil && b.ont.ImportedObjectTypes != nil {
 		if imp := b.ont.ImportedObjectTypes[targetOnt+"."+targetType]; imp != nil {
-			return metaFromImported(imp)
+			m, err := metaFromImported(imp)
+			if err != nil {
+				return nil, err
+			}
+			m.overlay = b.fedOverlays[targetOnt]
+			return m, nil
 		}
 	}
 	return nil, fmt.Errorf("%w: federated object type %s.%s not available", ErrUnknownType, targetOnt, targetType)
@@ -211,6 +236,7 @@ type FederatedSearchAroundQuery struct {
 
 	TgtOnt     *spec.CompiledOntology
 	TgtMainOnt *spec.CompiledOntology
+	TgtOverlay *ScenarioOverlay
 	TgtType    string
 	TgtVis     VisMap
 
@@ -332,7 +358,7 @@ func compileFederatedSearchAroundSQL(ctx context.Context, q FederatedSearchAroun
 	}
 	tctx := WithMainCompiled(ctx, q.TgtMainOnt)
 	b := newBuilder(tctx, q.TgtOnt, q.TgtVis)
-	b.overlay = nil // target ontology never inherits source ontology's CoW scenario overlay
+	b.overlay = q.TgtOverlay // only apply target ontology's own linked cross-ontology scenario overlay (nil when unlinked)
 	tgtMeta, err := meta(q.TgtOnt, q.TgtType)
 	if err != nil {
 		return "", nil, err
@@ -424,7 +450,7 @@ func (s *Store) FederatedSearchAround(ctx context.Context, q FederatedSearchArou
 	} else {
 		last = nil
 	}
-	tctx := WithScenarioOverlay(WithMainCompiled(ctx, q.TgtMainOnt), nil)
+	tctx := WithScenarioOverlay(WithMainCompiled(ctx, q.TgtMainOnt), q.TgtOverlay)
 	objs, err := s.hydrate(tctx, q.TgtOnt, refs, q.TgtVis)
 	return objs, last, err
 }
@@ -453,7 +479,7 @@ func (s *Store) FederatedSearchAroundAggregate(ctx context.Context, q FederatedS
 		}
 		tctx := WithMainCompiled(ctx, q.TgtMainOnt)
 		b := newBuilder(tctx, q.TgtOnt, q.TgtVis)
-		b.overlay = nil
+		b.overlay = q.TgtOverlay
 		tgtMeta, err := meta(q.TgtOnt, q.TgtType)
 		if err != nil {
 			return "", nil, nil, nil, 0, err

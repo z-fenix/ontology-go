@@ -43,6 +43,7 @@ import (
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/serviceprincipal"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -204,8 +205,14 @@ func main() {
 			}
 		}
 		jobStore := &action.PGActionJobStore{Pool: pool}
+		compassGuard := compassguard.New(pool)
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
+				OntologyResolver: func(ctx context.Context, ontName string) (*spec.CompiledOntology, error) {
+					reg.Allow(ontName)
+					return reg.Active(omsclient.WithOntology(ctx, ontName))
+				},
+				Compass:           compassGuard,
 				CipherStore:       secretProvider.BuiltIn,
 				CipherLicenses:    &action.PGCipherLicenseChecker{Pool: pool},
 				Dispatcher:        &workflow.Dispatcher{Client: tc},
@@ -214,7 +221,7 @@ func main() {
 				RuntimeSelector:   rtReg.Select,
 				Visible:           visible,
 				Attachments:       attMgr,
-				MediaRefs:         &action.PGMediaReferenceValidator{Pool: pool, Compass: compassguard.New(pool)},
+				MediaRefs:         &action.PGMediaReferenceValidator{Pool: pool, Compass: compassGuard},
 				SystemAccounts:    serviceprincipal.NewPGResolver(pool),
 				ReadAudit:         audit.NewPGReadAuditStore(pool),
 				Scenarios:         &objstore.PGScenarioStore{DB: pool},

@@ -85,6 +85,26 @@ func baseEnvOptions() []cel.EnvOption {
 	}
 }
 
+func celElemType(tr *spec.TypeRef) *cel.Type {
+	if tr == nil {
+		return cel.DynType
+	}
+	switch tr.Base {
+	case spec.TInteger, spec.TLong:
+		return cel.IntType
+	case spec.TDouble, spec.TDecimal:
+		return cel.DoubleType
+	case spec.TBoolean:
+		return cel.BoolType
+	case spec.TTimestamp, spec.TDate:
+		return cel.TimestampType
+	case spec.TMediaReference, spec.TStruct, spec.TGeoPoint, spec.TGeoShape:
+		return cel.MapType(cel.StringType, cel.DynType)
+	default:
+		return cel.StringType
+	}
+}
+
 func celType(t spec.ParamType) *cel.Type {
 	switch t.Kind {
 	case spec.KindObjectRef:
@@ -101,8 +121,10 @@ func celType(t spec.ParamType) *cel.Type {
 		return cel.BoolType
 	case spec.TTimestamp, spec.TDate:
 		return cel.TimestampType
-	case spec.TMediaReference, spec.TStruct:
+	case spec.TMediaReference, spec.TStruct, spec.TGeoPoint, spec.TGeoShape:
 		return cel.MapType(cel.StringType, cel.DynType)
+	case spec.TArray:
+		return cel.ListType(celElemType(t.Elem))
 	}
 	return cel.StringType
 }

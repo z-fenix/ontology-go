@@ -380,10 +380,55 @@ type DerivedAggregate struct {
 	Where        *DerivedWhere `yaml:"where,omitempty" json:"where,omitempty"`
 }
 
-// DerivedExpr evaluates a deterministic SQL scalar arithmetic or string operation over same-row properties and literals.
+// DerivedCaseCond evaluates a single column predicate inside a DerivedExpr `case` branch (OT019).
+type DerivedCaseCond struct {
+	Property string `yaml:"property" json:"property"`
+	Op       string `yaml:"op,omitempty" json:"op,omitempty"` // eq (default) | neq | gt | gte | lt | lte | in | isNull | isNotNull
+	Value    any    `yaml:"value,omitempty" json:"value,omitempty"`
+	Values   []any  `yaml:"values,omitempty" json:"values,omitempty"`
+}
+
+// DerivedCaseBranch pairs one WHEN condition with its THEN operand inside a `case` derived expression.
+type DerivedCaseBranch struct {
+	When DerivedCaseCond `yaml:"when" json:"when"`
+	Then DerivedOperand  `yaml:"then" json:"then"`
+}
+
+// DerivedExpr evaluates a deterministic SQL scalar arithmetic, string, date, or conditional operation
+// over same-row properties and literals (OT019).
 type DerivedExpr struct {
-	Op   string           `yaml:"op" json:"op"` // add | sub | mul | div | concat | coalesce
-	Args []DerivedOperand `yaml:"args" json:"args"`
+	Op    string              `yaml:"op" json:"op"` // add | sub | mul | div | concat | coalesce | case | dateDiff | dateAdd | round | abs | least | greatest | nullif
+	Args  []DerivedOperand    `yaml:"args,omitempty" json:"args,omitempty"`
+	Unit  string              `yaml:"unit,omitempty" json:"unit,omitempty"`   // second | minute | hour | day (for dateDiff / dateAdd; default day)
+	Cases []DerivedCaseBranch `yaml:"cases,omitempty" json:"cases,omitempty"` // for op == "case"
+	Else  *DerivedOperand     `yaml:"else,omitempty" json:"else,omitempty"`   // optional fallback for op == "case"
+}
+
+// ReferencedProperties returns every unique same-row property apiName read by e across args, case conditions,
+// case outcomes, and else branches.
+func (e *DerivedExpr) ReferencedProperties() []string {
+	if e == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	for _, arg := range e.Args {
+		add(arg.Property)
+	}
+	for _, br := range e.Cases {
+		add(br.When.Property)
+		add(br.Then.Property)
+	}
+	if e.Else != nil {
+		add(e.Else.Property)
+	}
+	return out
 }
 
 // DerivedOperand is either a same-row property reference or a scalar literal.
@@ -1401,17 +1446,21 @@ type LinkType struct {
 func (lt *LinkType) IsCrossOntology() bool { return lt != nil && lt.TargetOntology != "" }
 
 // OntologyExports declares the explicit allow-list of domain assets this ontology exports
-// for read-only cross-ontology federation within the same organization (FD001).
+// for cross-ontology federation within the same organization (FD001 / FD004).
 type OntologyExports struct {
 	ValueTypes       []string `yaml:"valueTypes,omitempty" json:"valueTypes,omitempty"`
 	SharedProperties []string `yaml:"sharedProperties,omitempty" json:"sharedProperties,omitempty"`
 	InterfaceTypes   []string `yaml:"interfaceTypes,omitempty" json:"interfaceTypes,omitempty"`
 	ObjectTypes      []string `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
+	ActionTypes      []string `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
+	FunctionTypes    []string `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
 }
 
 // IsEmpty reports whether no domain assets are declared for cross-ontology export.
 func (e *OntologyExports) IsEmpty() bool {
-	return e == nil || (len(e.ValueTypes) == 0 && len(e.SharedProperties) == 0 && len(e.InterfaceTypes) == 0 && len(e.ObjectTypes) == 0)
+	return e == nil || (len(e.ValueTypes) == 0 && len(e.SharedProperties) == 0 &&
+		len(e.InterfaceTypes) == 0 && len(e.ObjectTypes) == 0 &&
+		len(e.ActionTypes) == 0 && len(e.FunctionTypes) == 0)
 }
 
 // OntologyImport declares a read-only dependency on an exported contract from another ontology

@@ -67,6 +67,7 @@ import (
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/serviceprincipal"
+	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 	"github.com/acme/ontology/internal/writeback"
@@ -383,13 +384,19 @@ func run() error {
 		scopeRefresh = 2 * time.Second
 	}
 	tenant.RunScopes(ctx, scopeRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
-		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
+		orgReg := registryFor(sc.Org)
+		cache, err := orgReg.CacheFor(sc.Ontology)
 		if err != nil {
 			slog.ErrorContext(ctx, "automate-service: cannot serve ontology", "org", sc.Org, "ontology", sc.Ontology, "err", err)
 			return
 		}
 		engine := &action.Engine{
-			Ontologies:       cache,
+			Ontologies: cache,
+			OntologyResolver: func(rctx context.Context, ontName string) (*spec.CompiledOntology, error) {
+				orgReg.Allow(ontName)
+				return orgReg.Active(omsclient.WithOntology(rctx, ontName))
+			},
+			Compass:          compassguard.New(pool),
 			Objects:          store,
 			Authz:            az,
 			Clearances:       clearances,

@@ -186,7 +186,7 @@
         },
         "actions": {
           "type": "array",
-          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+          "items": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" }
         },
         "includeActionLogs": { "type": "boolean" }
       }
@@ -221,7 +221,7 @@
         },
         "actions": {
           "type": "array",
-          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+          "items": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" }
         },
         "includeActionLogs": { "type": "boolean" },
         "timeseriesCharts": {
@@ -277,7 +277,7 @@
         "debounceMs": { "type": "integer", "minimum": 100, "maximum": 60000 },
         "syncToUrl": { "type": "boolean" },
         "urlParam": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$" },
-        "function": { "$ref": "common.schema.json#/$defs/memberName" },
+        "function": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "params": { "type": "object" },
         "sourceVariable": { "$ref": "common.schema.json#/$defs/memberName" },
         "aggregation": { "$ref": "views.schema.json#/$defs/workshopVariableAggregation" }
@@ -355,7 +355,7 @@
         "value": { "type": "string" },
         "filterField": { "$ref": "common.schema.json#/$defs/memberName" },
         "objectView": { "$ref": "common.schema.json#/$defs/memberName" },
-        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "reportId": { "type": "string", "minLength": 1 },
         "paramBindings": {
           "type": "object",
@@ -403,7 +403,7 @@
         "id": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
         "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
-        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
         "atomic": { "type": "boolean" },
         "variant": { "type": "string", "enum": ["default", "primary", "danger", "ghost", "success", "warning"] },
@@ -419,7 +419,7 @@
       "required": ["property", "actionType", "objectParam", "valueParam"],
       "properties": {
         "property": { "$ref": "common.schema.json#/$defs/memberName" },
-        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
         "valueParam": { "$ref": "common.schema.json#/$defs/memberName" },
         "paramBindings": {
@@ -478,7 +478,7 @@
       "additionalProperties": false,
       "required": ["actionType", "objectParam"],
       "properties": {
-        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
         "assigneeParam": { "$ref": "common.schema.json#/$defs/memberName" },
         "paramBindings": {
@@ -629,7 +629,7 @@
           "type": "array",
           "items": { "$ref": "views.schema.json#/$defs/workshopButton" }
         },
-        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/qualifiedMemberName" },
         "paramBindings": {
           "type": "object",
           "additionalProperties": { "type": "string" }

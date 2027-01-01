@@ -20,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/notify"
@@ -38,9 +39,14 @@ const MaxEditedObjects = 10000
 // Engine executes action types (Spec §7.3).
 type Engine struct {
 	Ontologies OntologySource
-	Objects    ObjectLoader
-	Authz      authz.Authorizer
-	Committer  Committer
+	// OntologyResolver resolves any same-organization ontology's live active compiled schema for
+	// cross-ontology federated action execution and linked scenario lifecycle operations.
+	OntologyResolver func(ctx context.Context, ontology string) (*spec.CompiledOntology, error)
+	// Compass enforces bilateral Compass folder CBAC/trash/member policies on federated ontologies.
+	Compass   *compassguard.Guard
+	Objects   ObjectLoader
+	Authz     authz.Authorizer
+	Committer Committer
 	// Dispatcher runs write-back and side-effect workflows. nil disables both: write-back actions
 	// are rejected with 501 and side effects stay PENDING.
 	Dispatcher Dispatcher
@@ -162,6 +168,8 @@ func (e *Engine) loader(ctx context.Context) ObjectLoader {
 func (e *Engine) withObjects(loader ObjectLoader) *Engine {
 	return &Engine{
 		Ontologies:       e.Ontologies,
+		OntologyResolver: e.OntologyResolver,
+		Compass:          e.Compass,
 		Objects:          loader,
 		Authz:            e.Authz,
 		Committer:        e.Committer,
@@ -336,40 +344,65 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 			branch, branch, ScenarioHeader).
 			WithDetails(map[string]any{"branch": branch, "header": ScenarioHeader})
 	}
-	// 1. resolve ontology + action type
-	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
+	// 1. resolve caller ontology + action target (local or federated <alias>.<remoteAction>)
+	callerOnt, err := e.resolveOntology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
-	}
-	at, ok := ont.ActionTypes[req.ActionType]
-	if !ok {
-		return nil, apperr.New(http.StatusNotFound, "ACTION_TYPE_NOT_FOUND", "action type %q not found", req.ActionType)
 	}
 	if req.Actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
 	}
-	hash := requestHash(req.ActionType, req.Parameters, req.ScheduledAt)
+	targetCtx, ont, at, isFed, err := e.resolveActionTarget(ctx, callerOnt, req.ActionType, req.Actor)
+	if err != nil {
+		return nil, err
+	}
+	parentScenarioID := req.ScenarioID
+	execReq := req
+	if isFed {
+		execReq.ActionType = at.APIName
+		execReq.OntologyVersion = nil
+	}
+	hash := requestHash(execReq.ActionType, execReq.Parameters, execReq.ScheduledAt)
 
 	// 2. idempotency (baseline commits only; scenario steps are isolated inside the sandbox)
-	if req.ScenarioID == "" && req.Mode == ModeApply && req.IdempotencyKey != "" {
-		if res, err := e.answeredBefore(ctx, ont, at, req, hash); res != nil || err != nil {
+	if execReq.ScenarioID == "" && execReq.Mode == ModeApply && execReq.IdempotencyKey != "" {
+		if res, err := e.answeredBefore(targetCtx, ont, at, execReq, hash); res != nil || err != nil {
 			return res, err
 		}
 	}
 
 	var scenarioRec *objstore.ScenarioRecord
-	baseCtx := ctx
-	if req.ScenarioID != "" {
-		rec, err := e.loadScenarioForApply(baseCtx, ont, req)
-		if err != nil {
-			return nil, err
+	baseCtx := targetCtx
+	workCtx := targetCtx
+	if parentScenarioID != "" {
+		if isFed {
+			parentRec, err := e.loadScenarioForApply(ctx, callerOnt, req)
+			if err != nil {
+				return nil, err
+			}
+			childRec, err := e.loadOrProvisionChildScenarioForApply(parentRec, targetCtx, ont, execReq.Mode)
+			if err != nil {
+				return nil, err
+			}
+			if childRec != nil {
+				execReq.ScenarioID = childRec.Meta.ScenarioID
+				scenarioRec = childRec
+				workCtx = objstore.WithScenarioOverlay(targetCtx, childRec.Overlay)
+			} else {
+				execReq.ScenarioID = ""
+			}
+		} else {
+			rec, err := e.loadScenarioForApply(ctx, ont, execReq)
+			if err != nil {
+				return nil, err
+			}
+			scenarioRec = rec
+			workCtx = objstore.WithScenarioOverlay(ctx, rec.Overlay)
 		}
-		scenarioRec = rec
-		ctx = objstore.WithScenarioOverlay(baseCtx, rec.Overlay)
 	}
 
 	// 3. parameters
-	rp, err := resolveParams(ont, at, req.Parameters)
+	rp, err := resolveParams(ont, at, execReq.Parameters)
 	if err != nil {
 		return nil, err
 	}
@@ -383,16 +416,19 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		retries = 1
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := e.attempt(baseCtx, ctx, req, ont, at, env, criteria, rp, hash, scenarioRec)
+		res, err := e.attempt(baseCtx, workCtx, execReq, ont, at, env, criteria, rp, hash, scenarioRec)
 		if !errors.Is(err, ErrPreCommitVersionConflict) &&
 			(errors.Is(err, objstore.ErrStale) || (errors.Is(err, objstore.ErrAlreadyExists) && hasCreateOrModify(at))) &&
-			attempt < retries && req.ScenarioID == "" {
+			attempt < retries && execReq.ScenarioID == "" {
 			continue // re-read objects (step 4) and try again
 		}
-		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
-			if r, rerr := e.answeredBefore(baseCtx, ont, at, req, hash); r != nil || rerr != nil {
+		if errors.Is(err, ErrIdempotencyRace) && execReq.ScenarioID == "" {
+			if r, rerr := e.answeredBefore(baseCtx, ont, at, execReq, hash); r != nil || rerr != nil {
 				return r, rerr
 			}
+		}
+		if err == nil && res != nil && isFed && parentScenarioID != "" && res.ScenarioID != "" {
+			res.ScenarioID = parentScenarioID
 		}
 		return res, mapCommitErr(err)
 	}

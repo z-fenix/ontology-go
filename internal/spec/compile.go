@@ -272,7 +272,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	for _, l := range c.objectTypes {
 		c.compileObjectType(l)
 	}
-	c.compileExports()
+	c.compileTypeExports()
 	for _, l := range c.linkTypes {
 		c.compileLinkType(l)
 	}
@@ -297,6 +297,7 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	for _, l := range c.webhooks {
 		c.compileWebhook(l)
 	}
+	c.materializeExportedFunctions()
 	for _, l := range c.functionTypes {
 		c.compileFunctionType(l)
 	}
@@ -308,6 +309,8 @@ func CompileWithOptions(files []*File, opts CompileOptions) (*CompiledOntology, 
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)
 	}
+	c.compileKineticExports()
+	c.materializeExportedActions()
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkStateMachine(l.file, l.node, "objectTypes."+l.v.APIName, ot)

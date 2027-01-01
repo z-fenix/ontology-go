@@ -8,6 +8,15 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
+// propAccess renders a safe JS property access expression (`base.member` for plain identifiers,
+// `base["member"]` for dotted federated names like `core.escalateOrder`).
+func propAccess(base, member string) string {
+	if reIdent.MatchString(member) {
+		return base + "." + member
+	}
+	return base + "[" + quote(member) + "]"
+}
+
 // React renders a zero-external-state-library TypeScript React 18/19 Hooks SDK for ont (optionally subsetted via opts.Subset).
 // When opts.ClientImportPath is non-empty (e.g. "./client"), types and client primitives are imported from that module;
 // otherwise the full TypeScript client module is inlined so the output is one self-contained .ts file.
@@ -854,13 +863,13 @@ function useTypedFunction<A, R>(
 ): OntologySearchState<%s> {
   return useTypedSearch<%s, SearchRequest<keyof %sProperties & string, %sWhere>>(
     [%s],
-    (c, r) => c.interfaces.%s.search(r),
+    (c, r) => %s.search(r),
     req,
     opts,
   );
 }
 
-`, itn, itn, itn, itn, itn, itn, itn, implList, key(iname))
+`, itn, itn, itn, itn, itn, itn, itn, implList, propAccess("c.interfaces", iname))
 	}
 
 	functions := sortedKeys(ont.FunctionTypes)
@@ -877,10 +886,10 @@ function useTypedFunction<A, R>(
   params: %sParams | null | undefined,
   opts?: OntologyHookOptions & { providerMode?: "live" | "replay"; ontologyVersion?: number },
 ): OntologyQueryState<%sOutput> {
-  return useTypedFunction<%sParams, %sOutput>((c) => c.functions.%s, params, opts);
+  return useTypedFunction<%sParams, %sOutput>((c) => %s, params, opts);
 }
 
-`, hookName, fnType, fnType, fnType, fnType, key(fname))
+`, hookName, fnType, fnType, fnType, fnType, propAccess("c.functions", fname))
 	}
 
 	actions := sortedKeys(ont.ActionTypes)
@@ -898,10 +907,10 @@ function useTypedFunction<A, R>(
 		}
 		doc(&b, "", fmt.Sprintf("Executes governed ActionType %s (%s) and invalidates affected object caches.", aname, at.DisplayName), actDepLine)
 		fmt.Fprintf(&b, `export function use%s(opts?: { scenarioId?: string; branch?: string }): OntologyActionState<%sParams> {
-  return useTypedAction<%sParams>([%s], (c) => c.actions.%s, opts);
+  return useTypedAction<%sParams>([%s], (c) => %s, opts);
 }
 
-`, an, an, an, strings.Join(quotedTouched, ", "), key(aname))
+`, an, an, an, strings.Join(quotedTouched, ", "), propAccess("c.actions", aname))
 	}
 
 	// SavedObjectSet & TimeSeries Formula hooks.
@@ -1397,10 +1406,10 @@ export function useReportRender(
 		doc(&b, "", fmt.Sprintf("Returns the strongly-typed %s (%s) AI Agent client bound to the active OntologyClient.", agName, agDisp))
 		fmt.Fprintf(&b, `export function use%sAgent(opts?: { scenarioId?: string; branch?: string; purpose?: string }): TypedAgentClient {
   const client = useOntologyClient(opts?.scenarioId, opts?.branch, opts?.purpose);
-  return client.agents.%s;
+  return %s;
 }
 
-`, hookName, key(agName))
+`, hookName, propAccess("client.agents", agName))
 	}
 
 	return b.Bytes(), nil

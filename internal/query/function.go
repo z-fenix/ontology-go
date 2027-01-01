@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
@@ -88,6 +89,42 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 	ft := ont.FunctionTypes[fnName]
 	if ft == nil {
 		return nil, apperr.New(http.StatusNotFound, "FUNCTION_TYPE_NOT_FOUND", "function type %q not found", fnName)
+	}
+	reportedName := ft.APIName
+	if ft.IsFederated() {
+		if err := s.checkOntologyCompass(ctx, c, ont); err != nil {
+			return nil, err
+		}
+		if err := s.checkTargetBranchAccess(ctx, c, ft.SourceOntology); err != nil {
+			return nil, err
+		}
+		pctx := s.crossOntologyTargetCtx(ctx, ft.SourceOntology)
+		pOnt, perr := s.ontology(pctx, nil)
+		if perr != nil {
+			return nil, perr
+		}
+		if err := s.checkOntologyCompass(pctx, c, pOnt); err != nil {
+			return nil, err
+		}
+		if pOnt.Exports == nil || !slices.Contains(pOnt.Exports.FunctionTypes, ft.RemoteAPIName) {
+			return nil, apperr.New(http.StatusForbidden, "FEDERATED_EXPORT_REVOKED",
+				"functionType %q is no longer exported by provider ontology %q", ft.RemoteAPIName, pOnt.APIName).
+				WithDetails(map[string]any{
+					"consumerOntology":   ont.APIName,
+					"providerOntology":   pOnt.APIName,
+					"functionType":       fnName,
+					"remoteFunctionType": ft.RemoteAPIName,
+				})
+		}
+		remoteFT := pOnt.FunctionTypes[ft.RemoteAPIName]
+		if remoteFT == nil || remoteFT.IsFederated() {
+			return nil, apperr.New(http.StatusForbidden, "FEDERATED_EXPORT_REVOKED",
+				"exported functionType %q no longer exists on provider ontology %q", ft.RemoteAPIName, pOnt.APIName)
+		}
+		ctx = pctx
+		ont = pOnt
+		ft = remoteFT
+		req.OntologyVersion = nil
 	}
 
 	objects := &callerFunctionObjects{queryCallbackReader: queryCallbackReader{svc: s, caller: c, version: req.OntologyVersion}, ontology: ont.APIName}
@@ -186,7 +223,7 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 		return nil, err
 	}
 	res := &ExecuteFunctionResult{
-		Function:        ft.APIName,
+		Function:        reportedName,
 		Output:          checkedOut,
 		OntologyVersion: ont.Version,
 	}

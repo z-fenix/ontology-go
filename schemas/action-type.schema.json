@@ -108,7 +108,7 @@
                 ],
                 "properties": {
                   "ref": {
-                    "$ref": "common.schema.json#/$defs/memberName"
+                    "$ref": "common.schema.json#/$defs/qualifiedMemberName"
                   },
                   "params": {
                     "type": "object",
@@ -303,8 +303,8 @@
         },
         "type": {
           "type": "string",
-          "description": "A scalar type, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I> (AT002).",
-          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|attachment|mediaReference|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
+          "description": "A scalar type, decimal(p,s), geopoint, geoshape, struct, array<T>, attachment, mediaReference, objectRef<T/@I>, objectRefList<T/@I>, or objectSet<T/@I> (AT002).",
+          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|boolean|date|timestamp|geopoint|geoshape|struct|attachment|mediaReference|array<\\s*(string|uuid|integer|long|double|decimal|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|boolean|date|timestamp|geopoint|geoshape|attachment|mediaReference|struct)\\s*>|objectRef<@?([a-z][a-z0-9_]{0,31}\\.)?[A-Za-z0-9]+>|objectRefList<@?([a-z][a-z0-9_]{0,31}\\.)?[A-Za-z0-9]+>|objectSet<@?([a-z][a-z0-9_]{0,31}\\.)?[A-Za-z0-9]+>)\\s*$"
         },
         "required": {
           "type": "boolean"
@@ -319,7 +319,7 @@
           ],
           "properties": {
             "function": {
-              "$ref": "common.schema.json#/$defs/memberName"
+              "$ref": "common.schema.json#/$defs/qualifiedMemberName"
             },
             "params": {
               "type": "object",
@@ -337,10 +337,14 @@
           }
         },
         "valueType": {
-          "$ref": "common.schema.json#/$defs/typeName"
+          "$ref": "common.schema.json#/$defs/qualifiedTypeName"
         },
         "constraints": {
           "$ref": "common.schema.json#/$defs/constraints"
+        },
+        "fields": {
+          "$ref": "common.schema.json#/$defs/structFields",
+          "description": "Typed nested field schema for struct or array<struct> parameters (AT022)."
         },
         "visibleWhen": {
           "type": "string",

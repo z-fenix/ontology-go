@@ -25,6 +25,8 @@ type ReferencedExportAssets struct {
 	SharedProperties         []string                       `json:"sharedProperties,omitempty"`
 	InterfaceTypes           []string                       `json:"interfaceTypes,omitempty"`
 	ObjectTypes              []string                       `json:"objectTypes,omitempty"`
+	ActionTypes              []string                       `json:"actionTypes,omitempty"`
+	FunctionTypes            []string                       `json:"functionTypes,omitempty"`
 	LinkTypes                []string                       `json:"linkTypes,omitempty"`
 	ReverseLinks             []spec.ReverseFederationLink   `json:"reverseLinks,omitempty"`
 	InterfaceImplementations map[string][]string            `json:"interfaceImplementations,omitempty"`
@@ -68,11 +70,23 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 	spSet := map[string]bool{}
 	ifSet := map[string]bool{}
 	otSet := map[string]bool{}
+	atSet := map[string]bool{}
+	ftSet := map[string]bool{}
 	ltSet := map[string]bool{}
 	ifImplSet := map[string]map[string]bool{}
 	var revLinks []spec.ReverseFederationLink
 	var derivedDeps []spec.CrossOntologyDerivedRef
 	prefix := imp.Alias + "."
+	noteAct := func(ref string) {
+		if strings.HasPrefix(ref, prefix) {
+			atSet[strings.TrimPrefix(ref, prefix)] = true
+		}
+	}
+	noteFn := func(ref string) {
+		if strings.HasPrefix(ref, prefix) {
+			ftSet[strings.TrimPrefix(ref, prefix)] = true
+		}
+	}
 
 	if compiled != nil {
 		for _, sp := range compiled.SharedProperties {
@@ -105,11 +119,135 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 					spSet[strings.TrimPrefix(prop.SharedProperty, prefix)] = true
 				}
 				if prop.IsDerived() {
+					if prop.Derived != nil && prop.Derived.Function != nil {
+						noteFn(prop.Derived.Function.Ref)
+					}
 					for _, cr := range compiled.CrossOntologyDerivedSources(ot.APIName, prop.APIName) {
 						if cr.TargetOntology == imp.Ontology {
 							derivedDeps = append(derivedDeps, cr)
 						}
 					}
+				}
+			}
+		}
+		for _, act := range compiled.ActionTypes {
+			if act == nil || act.IsFederated() {
+				continue
+			}
+			for _, ap := range act.Parameters {
+				if ap != nil && ap.DefaultFromFunction != nil {
+					noteFn(ap.DefaultFromFunction.Function)
+				}
+			}
+			for _, sc := range act.SubmissionCriteria {
+				if sc.Function != nil {
+					noteFn(sc.Function.Ref)
+				}
+			}
+		}
+		for _, auto := range compiled.Automations {
+			if auto == nil {
+				continue
+			}
+			noteAct(auto.Action.Type)
+			for _, eff := range auto.Effects {
+				if eff.Action != nil {
+					noteAct(eff.Action.Type)
+				}
+				if eff.FunctionCall != nil {
+					noteFn(eff.FunctionCall.Function)
+				}
+			}
+		}
+		for _, ag := range compiled.AgentTypes {
+			if ag == nil {
+				continue
+			}
+			for _, a := range ag.Capabilities.ActionTypes {
+				noteAct(a)
+			}
+			for _, fn := range ag.Capabilities.FunctionTypes {
+				noteFn(fn)
+			}
+		}
+		for _, sk := range compiled.SkillTypes {
+			if sk == nil {
+				continue
+			}
+			for _, a := range sk.ActionTypes {
+				noteAct(a)
+			}
+			for _, fn := range sk.FunctionTypes {
+				noteFn(fn)
+			}
+			for _, st := range sk.Steps {
+				noteAct(st.ActionType)
+				noteFn(st.FunctionType)
+			}
+		}
+		for _, ov := range compiled.ObjectViews {
+			if ov == nil {
+				continue
+			}
+			for _, a := range ov.Actions {
+				noteAct(a)
+			}
+			for _, tab := range ov.Tabs {
+				for _, a := range tab.Actions {
+					noteAct(a)
+				}
+			}
+		}
+		for _, app := range compiled.WorkshopApps {
+			if app == nil {
+				continue
+			}
+			for _, v := range app.Variables {
+				if v.Kind == "function" {
+					noteFn(v.Function)
+				}
+			}
+			scanWidget := func(w spec.WorkshopWidget) {
+				noteAct(w.ActionType)
+				for _, ba := range w.BulkActions {
+					noteAct(ba.ActionType)
+				}
+				for _, ie := range w.InlineEdit {
+					noteAct(ie.ActionType)
+				}
+				if w.Queue != nil {
+					if w.Queue.ClaimAction != nil {
+						noteAct(w.Queue.ClaimAction.ActionType)
+					}
+					if w.Queue.ReassignAction != nil {
+						noteAct(w.Queue.ReassignAction.ActionType)
+					}
+					if w.Queue.ResolveAction != nil {
+						noteAct(w.Queue.ResolveAction.ActionType)
+					}
+				}
+				if w.Events != nil {
+					for _, list := range [][]spec.WorkshopEventAction{
+						w.Events.OnRowClick, w.Events.OnChartClick, w.Events.OnCardClick,
+						w.Events.OnNodeClick, w.Events.OnEdgeClick, w.Events.OnActionSuccess,
+					} {
+						for _, ev := range list {
+							noteAct(ev.ActionType)
+						}
+					}
+				}
+				for _, btn := range w.Buttons {
+					for _, ev := range btn.Events {
+						noteAct(ev.ActionType)
+					}
+				}
+			}
+			for _, w := range app.Widgets {
+				scanWidget(w)
+			}
+			for _, pg := range app.Pages {
+				for _, w := range pg.Widgets {
+					scanWidget(w)
 				}
 			}
 		}
@@ -169,6 +307,8 @@ func extractReferencedAssets(compiled *spec.CompiledOntology, imp spec.OntologyI
 		SharedProperties:         sortedSetKeys(spSet),
 		InterfaceTypes:           sortedSetKeys(ifSet),
 		ObjectTypes:              sortedSetKeys(otSet),
+		ActionTypes:              sortedSetKeys(atSet),
+		FunctionTypes:            sortedSetKeys(ftSet),
 		LinkTypes:                sortedSetKeys(ltSet),
 		ReverseLinks:             revLinks,
 		InterfaceImplementations: ifImpls,
@@ -474,12 +614,14 @@ func (s *Service) evaluateCrossOntologyConsumersGate(
 }
 
 func evaluateCrossOntologyImpacts(mainOnt, branchOnt *spec.CompiledOntology, downstream []OntologyImportRef) []CrossOntologyConsumerImpact {
-	var expVT, expSP, expIF, expOT []string
+	var expVT, expSP, expIF, expOT, expAT, expFT []string
 	if branchOnt != nil && branchOnt.Exports != nil {
 		expVT = branchOnt.Exports.ValueTypes
 		expSP = branchOnt.Exports.SharedProperties
 		expIF = branchOnt.Exports.InterfaceTypes
 		expOT = branchOnt.Exports.ObjectTypes
+		expAT = branchOnt.Exports.ActionTypes
+		expFT = branchOnt.Exports.FunctionTypes
 	}
 
 	impacts := make([]CrossOntologyConsumerImpact, 0)
@@ -593,6 +735,67 @@ func evaluateCrossOntologyImpacts(mainOnt, branchOnt *spec.CompiledOntology, dow
 			if mainOnt != nil && mainOnt.ObjectTypes[dep.TargetType] != nil {
 				if oldProp := mainOnt.ObjectTypes[dep.TargetType].Properties[dep.TargetField]; oldProp != nil && oldProp.Type.String() != newProp.Type.String() {
 					reasons = append(reasons, fmt.Sprintf("derived dependency %s.%s target property %s.%s type changed %s -> %s", dep.LocalType, dep.LocalProperty, dep.TargetType, dep.TargetField, oldProp.Type, newProp.Type))
+				}
+			}
+		}
+		for _, atName := range ref.ReferencedAssets.ActionTypes {
+			if !slices.Contains(expAT, atName) {
+				reasons = append(reasons, fmt.Sprintf("actionType %q removed from exports", atName))
+				continue
+			}
+			newAT := branchOnt.ActionTypes[atName]
+			if newAT == nil {
+				reasons = append(reasons, fmt.Sprintf("actionType %q deleted", atName))
+				continue
+			}
+			if mainOnt != nil && mainOnt.ActionTypes[atName] != nil {
+				oldAT := mainOnt.ActionTypes[atName]
+				for pn, op := range oldAT.Parameters {
+					np := newAT.Parameters[pn]
+					if np == nil {
+						reasons = append(reasons, fmt.Sprintf("actionType %q parameter %q removed", atName, pn))
+					} else if op.Type.String() != np.Type.String() {
+						reasons = append(reasons, fmt.Sprintf("actionType %q parameter %q type changed %s -> %s", atName, pn, op.Type, np.Type))
+					} else if !op.Required && np.Required && np.Default == nil {
+						reasons = append(reasons, fmt.Sprintf("actionType %q parameter %q tightened to required without default", atName, pn))
+					}
+				}
+				for pn, np := range newAT.Parameters {
+					if oldAT.Parameters[pn] == nil && np.Required && np.Default == nil {
+						reasons = append(reasons, fmt.Sprintf("actionType %q added new required parameter %q without default", atName, pn))
+					}
+				}
+			}
+		}
+		for _, ftName := range ref.ReferencedAssets.FunctionTypes {
+			if !slices.Contains(expFT, ftName) {
+				reasons = append(reasons, fmt.Sprintf("functionType %q removed from exports", ftName))
+				continue
+			}
+			newFT := branchOnt.FunctionTypes[ftName]
+			if newFT == nil {
+				reasons = append(reasons, fmt.Sprintf("functionType %q deleted", ftName))
+				continue
+			}
+			if mainOnt != nil && mainOnt.FunctionTypes[ftName] != nil {
+				oldFT := mainOnt.FunctionTypes[ftName]
+				if oldFT.Output.Type.String() != newFT.Output.Type.String() {
+					reasons = append(reasons, fmt.Sprintf("functionType %q output type changed %s -> %s", ftName, oldFT.Output.Type, newFT.Output.Type))
+				}
+				for pn, op := range oldFT.Parameters {
+					np := newFT.Parameters[pn]
+					if np == nil {
+						reasons = append(reasons, fmt.Sprintf("functionType %q parameter %q removed", ftName, pn))
+					} else if op.Type.String() != np.Type.String() {
+						reasons = append(reasons, fmt.Sprintf("functionType %q parameter %q type changed %s -> %s", ftName, pn, op.Type, np.Type))
+					} else if !op.Required && np.Required && np.Default == nil {
+						reasons = append(reasons, fmt.Sprintf("functionType %q parameter %q tightened to required without default", ftName, pn))
+					}
+				}
+				for pn, np := range newFT.Parameters {
+					if oldFT.Parameters[pn] == nil && np.Required && np.Default == nil {
+						reasons = append(reasons, fmt.Sprintf("functionType %q added new required parameter %q without default", ftName, pn))
+					}
 				}
 			}
 		}

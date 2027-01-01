@@ -98,11 +98,9 @@ func PropagateDerivedMarkings(ont *CompiledOntology) {
 				}
 			}
 			if prop.Derived.Expr != nil {
-				for _, arg := range prop.Derived.Expr.Args {
-					if arg.Property != "" {
-						if sp := ot.Properties[arg.Property]; sp != nil {
-							inherited = append(inherited, sp.Markings)
-						}
+				for _, propRef := range prop.Derived.Expr.ReferencedProperties() {
+					if sp := ot.Properties[propRef]; sp != nil {
+						inherited = append(inherited, sp.Markings)
 					}
 				}
 			}

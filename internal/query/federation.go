@@ -201,14 +201,19 @@ func callerCanReadDraftBranch(c Caller, createdBy string) bool {
 }
 
 // crossOntologyTargetCtx builds the execution context for reading targetOnt within the SAME
-// organization (never crossing tenant boundaries), clearing source-ontology CoW scenario overlay
-// and targeting targetOnt's active main (or explicit X-Onto-Target-Branch override).
+// organization (never crossing tenant boundaries), binding targetOnt's linked cross-ontology
+// child scenario overlay if active (never inheriting the source ontology's own overlay) and
+// targeting targetOnt's active main (or explicit X-Onto-Target-Branch override).
 func (s *Service) crossOntologyTargetCtx(ctx context.Context, targetOnt string) context.Context {
 	if reg, ok := s.Ontologies.(*omsclient.Registry); ok {
 		reg.Allow(targetOnt)
 	}
 	tctx := omsclient.WithOntology(ctx, targetOnt)
-	tctx = objstore.WithScenarioOverlay(tctx, nil)
+	var tgtOverlay *objstore.ScenarioOverlay
+	if fedOverlays := objstore.FederatedScenarioOverlaysFromContext(ctx); len(fedOverlays) > 0 {
+		tgtOverlay = fedOverlays[targetOnt]
+	}
+	tctx = objstore.WithScenarioOverlay(tctx, tgtOverlay)
 	tctx = objstore.WithMainCompiled(tctx, nil)
 	tctx = tenant.WithBranch(tctx, targetBranchFor(ctx, targetOnt))
 	return s.withBranchMain(tctx)
@@ -1170,6 +1175,7 @@ func (s *Service) tryCrossOntologySearchAround(
 			SrcVis:     srcVis,
 			TgtOnt:     targetOnt,
 			TgtMainOnt: objstore.MainCompiledFromContext(targetCtx),
+			TgtOverlay: objstore.ScenarioOverlayFromContext(targetCtx),
 			TgtType:    tgtOT.APIName,
 			TgtVis:     tgtVis,
 			Reverse:    specSA.reverse,
@@ -1405,6 +1411,7 @@ func (s *Service) tryCrossOntologyObjectSetAggregate(
 			SrcVis:     srcVis,
 			TgtOnt:     targetOnt,
 			TgtMainOnt: objstore.MainCompiledFromContext(targetCtx),
+			TgtOverlay: objstore.ScenarioOverlayFromContext(targetCtx),
 			TgtType:    tgtOT.APIName,
 			TgtVis:     tgtVis,
 			Reverse:    specSA.reverse,
@@ -1502,7 +1509,7 @@ func (s *Service) discoverFederatedInterfaceMembers(
 			if pOnt, perr := s.ontology(pctx, nil); perr == nil && pOnt != nil {
 				if s.checkOntologyCompass(pctx, c, pOnt) == nil {
 					for _, t := range implementingTypes(pOnt, bareIface) {
-						addMember(providerOnt, pOnt, pctx, t, nil)
+						addMember(providerOnt, pOnt, pctx, t, objstore.ScenarioOverlayFromContext(pctx))
 					}
 				} else {
 					if len(implementingTypes(pOnt, bareIface)) > 0 {
@@ -1542,7 +1549,7 @@ func (s *Service) discoverFederatedInterfaceMembers(
 			}
 			qname := cons.Alias + "." + bareIface
 			for _, t := range implementingTypes(consOnt, qname) {
-				addMember(cons.ConsumerOntology, consOnt, cctx, t, nil)
+				addMember(cons.ConsumerOntology, consOnt, cctx, t, objstore.ScenarioOverlayFromContext(cctx))
 			}
 		}
 	}

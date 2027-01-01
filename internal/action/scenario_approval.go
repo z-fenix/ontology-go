@@ -154,6 +154,76 @@ func (e *Engine) requestScenarioApproval(ctx context.Context, ont *spec.Compiled
 	return pending(ar, *meta), nil
 }
 
+// requestLinkedScenarioApproval opens a unified approval request covering parent + all linked
+// cross-ontology child scenarios when any staged step on either side requires approval.
+func (e *Engine) requestLinkedScenarioApproval(
+	ctx context.Context,
+	parentOnt *spec.CompiledOntology,
+	parentRec *objstore.ScenarioRecord,
+	children []linkedChildState,
+	actor Actor,
+	allEdits []objstore.Edit,
+	digest string,
+) (*CommitScenarioResult, error) {
+	stages, err := e.linkedScenarioStages(ctx, parentOnt, parentRec, children)
+	if err != nil || len(stages) == 0 {
+		return nil, err
+	}
+	if e.Approvals == nil {
+		return nil, apperr.New(http.StatusNotImplemented, "APPROVAL_STORE_UNAVAILABLE", "scenario %s needs approval but approval store is not configured", parentRec.Meta.ScenarioID)
+	}
+	pending := func(ar *ApprovalRequest, meta objstore.ScenarioMeta) *CommitScenarioResult {
+		return &CommitScenarioResult{Scenario: meta, Commit: &ApplyResult{
+			ScenarioID: meta.ScenarioID, Status: StatusPendingApproval, ApprovalID: ar.ID, ApprovalRID: ar.RID, CurrentStage: ar.CurrentStage,
+			OntologyVersion: parentOnt.Version, Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}, Edits: summarize(allEdits),
+		}}
+	}
+	open, err := e.ListApprovals(ctx, parentRec.Meta.Ontology, StatusPendingApproval, scenarioCommitAction, 200)
+	if err != nil {
+		return nil, err
+	}
+	for _, ar := range open {
+		if ar.Status == StatusPendingApproval && ar.Parameters["scenarioId"] == parentRec.Meta.ScenarioID && ar.Parameters["contentDigest"] == digest {
+			return pending(ar, parentRec.Meta), nil
+		}
+	}
+
+	meta, err := e.Scenarios.UpdateScenarioStatus(ctx, parentRec.Meta.Ontology, parentRec.Meta.ScenarioID,
+		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioPendingApproval, "", "")
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	for _, ch := range children {
+		_, _ = e.Scenarios.UpdateScenarioStatus(ch.ctx, ch.ont.APIName, ch.rec.Meta.ScenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioPendingApproval, "", "")
+	}
+	steps := make([]any, 0, len(parentRec.Actions))
+	for _, step := range parentRec.Actions {
+		steps = append(steps, map[string]any{"ontology": parentOnt.APIName, "actionType": step.ActionType, "actorId": step.ActorID, "parameters": step.Parameters})
+	}
+	for _, ch := range children {
+		for _, step := range ch.rec.Actions {
+			steps = append(steps, map[string]any{"ontology": ch.ont.APIName, "actionType": step.ActionType, "actorId": step.ActorID, "parameters": step.Parameters})
+		}
+	}
+	now := e.nowTime()
+	ar := &ApprovalRequest{
+		ID: "apr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16], RID: "ri.approval-request." + uuid.NewString(),
+		OrgID: tenant.OrgFrom(ctx), Ontology: parentOnt.APIName, OntologyVersion: parentOnt.Version,
+		ActionType: scenarioCommitAction, Status: StatusPendingApproval, Stages: stages,
+		Parameters: map[string]any{"scenarioId": meta.ScenarioID, "scenarioName": meta.Name, "contentDigest": digest, "steps": steps},
+		Actor:      actor,
+		Summary:    fmt.Sprintf("Commit of cross-ontology scenario %q (%d step(s)) submitted by %s (%d stage(s))", meta.Name, len(steps), actor.ID, len(stages)),
+		ExpiresAt:  stageDeadline(now, stages[0].ApprovalStage), CreatedAt: now, UpdatedAt: now, Decisions: []ApprovalDecision{},
+	}
+	if err := e.Approvals.Create(ctx, ar); err != nil {
+		e.reopenScenario(ctx, ar)
+		return nil, apperr.New(http.StatusInternalServerError, "APPROVAL_CREATE_FAILED", "cannot create approval request").Wrap(err)
+	}
+	e.notifyApprovalStage(ctx, ar, 0, true)
+	return pending(ar, *meta), nil
+}
+
 // reopenScenario lets the author change a scenario again after its commit was not approved or not possible.
 func (e *Engine) reopenScenario(ctx context.Context, ar *ApprovalRequest) {
 	id, _ := ar.Parameters["scenarioId"].(string)
@@ -161,6 +231,11 @@ func (e *Engine) reopenScenario(ctx context.Context, ar *ApprovalRequest) {
 		return
 	}
 	_, _ = e.Scenarios.UpdateScenarioStatus(ctx, ar.Ontology, id, []string{objstore.ScenarioPendingApproval}, objstore.ScenarioOpen, "", "")
+	if children, err := e.Scenarios.ListCrossOntologyChildScenarios(ctx, ar.Ontology, id); err == nil {
+		for _, ch := range children {
+			_, _ = e.Scenarios.UpdateScenarioStatus(ctx, ch.Meta.Ontology, ch.Meta.ScenarioID, []string{objstore.ScenarioPendingApproval}, objstore.ScenarioOpen, "", "")
+		}
+	}
 }
 
 // requesters returns everyone who stands behind a request: the person who submitted it, the agent they used
@@ -184,6 +259,18 @@ func (e *Engine) requesters(ctx context.Context, ar *ApprovalRequest) (map[strin
 		out[step.ActorID] = true
 		if step.OnBehalfOf != "" {
 			out[step.OnBehalfOf] = true
+		}
+	}
+	if children, cerr := st.ListCrossOntologyChildScenarios(ctx, ar.Ontology, id); cerr == nil {
+		for _, crec := range children {
+			if crec != nil {
+				for _, step := range crec.Actions {
+					out[step.ActorID] = true
+					if step.OnBehalfOf != "" {
+						out[step.OnBehalfOf] = true
+					}
+				}
+			}
 		}
 	}
 	return out, nil

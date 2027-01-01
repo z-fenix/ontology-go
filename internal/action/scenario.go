@@ -49,22 +49,25 @@ type ScenarioStepView struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
-// ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, shares, and queued side effects.
+// ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, shares, linked cross-ontology
+// child scenarios, and queued side effects.
 type ScenarioDetail struct {
 	objstore.ScenarioMeta
-	CallerRole     string                           `json:"callerRole,omitempty"`
-	Shares         []objstore.ScenarioShare         `json:"shares,omitempty"`
-	Steps          []ScenarioStepView               `json:"steps"`
-	Objects        []objstore.ScenarioObjectOverlay `json:"objects"`
-	Links          []objstore.ScenarioLinkOverlay   `json:"links"`
-	Summary        EditSummary                      `json:"summary"`
-	PendingEffects []PlannedEffect                  `json:"pendingEffects,omitempty"`
+	CallerRole      string                           `json:"callerRole,omitempty"`
+	Shares          []objstore.ScenarioShare         `json:"shares,omitempty"`
+	LinkedScenarios []objstore.ScenarioMeta          `json:"linkedScenarios,omitempty"`
+	Steps           []ScenarioStepView               `json:"steps"`
+	Objects         []objstore.ScenarioObjectOverlay `json:"objects"`
+	Links           []objstore.ScenarioLinkOverlay   `json:"links"`
+	Summary         EditSummary                      `json:"summary"`
+	PendingEffects  []PlannedEffect                  `json:"pendingEffects,omitempty"`
 }
 
 // CommitScenarioResult is returned when a Scenario is atomically committed to baseline obj.*.
 type CommitScenarioResult struct {
-	Scenario objstore.ScenarioMeta `json:"scenario"`
-	Commit   *ApplyResult          `json:"commit"`
+	Scenario      objstore.ScenarioMeta   `json:"scenario"`
+	Commit        *ApplyResult            `json:"commit"`
+	LinkedCommits map[string]*ApplyResult `json:"linkedCommits,omitempty"`
 }
 
 func (e *Engine) requireScenarios() (objstore.ScenarioStore, error) {
@@ -192,6 +195,15 @@ func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID str
 	det := buildScenarioDetail(ont, rec)
 	det.CallerRole = role
 	det.Shares = shares
+	if !rec.Meta.IsCrossOntologyChild {
+		if children, cerr := st.ListCrossOntologyChildScenarios(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID); cerr == nil && len(children) > 0 {
+			metas := make([]objstore.ScenarioMeta, 0, len(children))
+			for _, ch := range children {
+				metas = append(metas, ch.Meta)
+			}
+			det.LinkedScenarios = metas
+		}
+	}
 	return det, nil
 }
 
@@ -268,11 +280,22 @@ func (e *Engine) ProposeScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
+	if rec.Meta.IsCrossOntologyChild {
+		return nil, linkedChildScenarioError(rec.Meta)
+	}
 	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
 		return nil, err
 	}
 	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID, []string{objstore.ScenarioOpen}, objstore.ScenarioPendingApproval, "", "")
-	return meta, mapScenarioErr(err)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if children, cerr := st.ListCrossOntologyChildScenarios(ctx, ontology, scenarioID); cerr == nil {
+		for _, ch := range children {
+			_, _ = st.UpdateScenarioStatus(ctx, ch.Meta.Ontology, ch.Meta.ScenarioID, []string{objstore.ScenarioOpen}, objstore.ScenarioPendingApproval, "", "")
+		}
+	}
+	return meta, nil
 }
 
 // DiscardScenario discards an uncommitted Scenario without mutating baseline data or external systems.
@@ -286,13 +309,26 @@ func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
+	if rec.Meta.IsCrossOntologyChild {
+		return nil, linkedChildScenarioError(rec.Meta)
+	}
 	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
 		return nil, err
 	}
 	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
 		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated, objstore.ScenarioBranchMerged},
 		objstore.ScenarioDiscarded, "", "")
-	return meta, mapScenarioErr(err)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if children, cerr := st.ListCrossOntologyChildScenarios(ctx, ontology, scenarioID); cerr == nil {
+		for _, ch := range children {
+			_, _ = st.UpdateScenarioStatus(ctx, ch.Meta.Ontology, ch.Meta.ScenarioID,
+				[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated, objstore.ScenarioBranchMerged},
+				objstore.ScenarioDiscarded, "", "")
+		}
+	}
+	return meta, nil
 }
 
 // inspectScenarioSchemaCompat checks whether breaking changes or destructive migrations between
@@ -446,6 +482,9 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, mapScenarioErr(err)
 	}
+	if rec.Meta.IsCrossOntologyChild {
+		return nil, linkedChildScenarioError(rec.Meta)
+	}
 	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
 		return nil, err
 	}
@@ -466,23 +505,58 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 	if err != nil {
 		return nil, err
 	}
+	children, cerr := e.loadLinkedChildStates(upgradeCtx, ontology, scenarioID, actor)
+	if cerr != nil {
+		return nil, cerr
+	}
+	for _, ch := range children {
+		if ch.rec.Meta.Status == objstore.ScenarioSchemaOutdated {
+			return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+				"linked child scenario %s (%s) is outdated due to breaking ontology schema changes", ch.rec.Meta.ScenarioID, ch.ont.APIName)
+		}
+		if ch.ont.Version != ch.rec.Meta.BaseOntologyVer {
+			childConflicts, cerr := e.inspectScenarioSchemaCompat(ch.ctx, ch.ont, ch.rec)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if len(childConflicts) > 0 {
+				_, _ = st.UpdateScenarioStatus(ch.ctx, ch.ont.APIName, ch.rec.Meta.ScenarioID,
+					[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioBranchMerged}, objstore.ScenarioSchemaOutdated, "", "")
+				return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+					"linked ontology %s advanced from v%d to v%d with breaking changes: %s",
+					ch.ont.APIName, ch.rec.Meta.BaseOntologyVer, ch.ont.Version, strings.Join(childConflicts, "; "))
+			}
+		}
+	}
+	var updated *objstore.ScenarioMeta
 	if rec.Meta.Status != objstore.ScenarioBranchMerged && activeOnt.Version == rec.Meta.BaseOntologyVer {
 		cp := rec.Meta
-		return &cp, nil
+		updated = &cp
+	} else {
+		conflicts, err := e.inspectScenarioSchemaCompat(upgradeCtx, activeOnt, rec)
+		if err != nil {
+			return nil, err
+		}
+		if len(conflicts) > 0 {
+			_, _ = st.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+				[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioBranchMerged}, objstore.ScenarioSchemaOutdated, "", "")
+			return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+				"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
+				rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
+		}
+		updated, err = st.UpdateScenarioBaseVersion(ctx, ontology, scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version)
+		if err != nil {
+			return nil, mapScenarioErr(err)
+		}
 	}
-	conflicts, err := e.inspectScenarioSchemaCompat(upgradeCtx, activeOnt, rec)
-	if err != nil {
-		return nil, err
+	for _, ch := range children {
+		if ch.ont.Version != ch.rec.Meta.BaseOntologyVer {
+			if _, uerr := st.UpdateScenarioBaseVersion(ch.ctx, ch.ont.APIName, ch.rec.Meta.ScenarioID, ch.rec.Meta.BaseOntologyVer, ch.ont.Version); uerr != nil {
+				return nil, mapScenarioErr(uerr)
+			}
+		}
 	}
-	if len(conflicts) > 0 {
-		_, _ = st.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
-			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioBranchMerged}, objstore.ScenarioSchemaOutdated, "", "")
-		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
-			"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
-			rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
-	}
-	updated, err := st.UpdateScenarioBaseVersion(ctx, ontology, scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version)
-	return updated, mapScenarioErr(err)
+	return updated, nil
 }
 
 // CommitScenario validates schema compatibility and baseline _version optimistic locks, replays
@@ -510,6 +584,9 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 	rec, err := st.GetScenario(ctx, ontology, scenarioID)
 	if err != nil {
 		return nil, mapScenarioErr(err)
+	}
+	if rec.Meta.IsCrossOntologyChild {
+		return nil, linkedChildScenarioError(rec.Meta)
 	}
 	if _, _, err := e.requireScenarioRole(ctx, actor, rec.Meta, objstore.ScenarioRoleOwner); err != nil {
 		return nil, err
@@ -540,6 +617,11 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 	}
 	if err := e.checkScenarioSchemaCompat(ctx, activeOnt, rec); err != nil {
 		return nil, err
+	}
+	if children, cerr := e.loadLinkedChildStates(ctx, ontology, scenarioID, actor); cerr != nil {
+		return nil, cerr
+	} else if len(children) > 0 {
+		return e.commitLinkedScenarios(ctx, activeOnt, rec, children, actor, approved)
 	}
 
 	// Load untouched baseline objects (guaranteeing no scenario overlay on baseCtx).

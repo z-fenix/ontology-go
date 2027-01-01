@@ -753,13 +753,29 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			var typ string
 			switch p.Type.Kind {
 			case spec.KindObjectRef:
-				typ = "String"
+				if p.Type.Interface != "" {
+					typ = "ObjectRef"
+				} else {
+					typ = "String"
+				}
 			case spec.KindObjectRefList:
-				typ = "List<String>"
+				if p.Type.Interface != "" {
+					typ = "List<ObjectRef>"
+				} else {
+					typ = "List<String>"
+				}
 			case spec.KindObjectSet:
 				typ = "ObjectSetExpr"
 			default:
-				typ, _ = javaType(spec.TypeRef{Base: p.Type.Base})
+				tr := p.Type.ToTypeRef()
+				if tr.Base == spec.TStruct && len(p.Fields) > 0 {
+					typ, _ = emitJavaStruct(&b, an+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				} else if tr.Base == spec.TArray && tr.Elem != nil && tr.Elem.Base == spec.TStruct && len(p.Fields) > 0 {
+					elemRec, _ := emitJavaStruct(&b, an+upperFirst(pn)+"Item", p.Fields, p.FieldOrder, seen)
+					typ = "List<" + elemRec + ">"
+				} else {
+					typ, _ = javaType(tr)
+				}
 			}
 			n := javaName(pn, taken)
 			taken[n] = true

@@ -112,7 +112,7 @@ func TestIntegrationPipelineLeavesDocumentsWithTooManyRowsToTheReviewer(t *testi
 		return out
 	}
 
-	out := run(env.ingest("long.md", purchaseOrderText("PO-LONG", 120)))
+	out := run(env.ingest("long.md", purchaseOrderText("PO-LONG", media.MaxSubgraphChildRows+20)))
 	draft, _ := out["draft"].(map[string]any)
 	payload, _ := draft["subgraphPayload"].(map[string]any)
 	if children, _ := payload["children"].([]any); len(children) != media.MaxSubgraphChildRows {

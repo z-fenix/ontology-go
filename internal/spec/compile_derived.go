@@ -374,59 +374,306 @@ func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
 	}
 
 	if d.Expr != nil {
-		op := strings.ToLower(strings.TrimSpace(d.Expr.Op))
-		d.Expr.Op = op
-		if len(d.Expr.Args) < 2 {
+		c.checkOneDerivedExpr(ot, prop, pp, d.Expr)
+	}
+}
+
+func (c *compiler) checkOneDerivedExpr(ot *ObjectType, prop *Property, pp string, expr *DerivedExpr) {
+	op := strings.ToLower(strings.TrimSpace(expr.Op))
+	switch op {
+	case "datediff":
+		expr.Op = "dateDiff"
+	case "dateadd":
+		expr.Op = "dateAdd"
+	default:
+		expr.Op = op
+	}
+
+	isDateLike := func(b BaseType) bool { return b == TDate || b == TTimestamp }
+	isOrderable := func(b BaseType) bool { return b.IsScalar() && b != TBoolean }
+	isNumLit := func(v any) bool {
+		switch v.(type) {
+		case int, int64, float64:
+			return true
+		}
+		return false
+	}
+	isIntLit := func(v any) (int64, bool) {
+		switch x := v.(type) {
+		case int:
+			return int64(x), true
+		case int64:
+			return x, true
+		}
+		return 0, false
+	}
+
+	checkOperand := func(ap string, arg DerivedOperand, expect string) {
+		if (arg.Property != "") == (arg.Literal != nil) {
+			c.errf("OT019", prop.Pos, ap, "each expr operand must set either property or literal (not both)")
+			return
+		}
+		if arg.Property != "" {
+			sp := ot.Properties[arg.Property]
+			if sp == nil || sp.Type.Base == TVector {
+				c.errf("OT019", prop.Pos, ap, "%s has no queryable property %q", ot.APIName, arg.Property)
+				return
+			}
+			switch expect {
+			case "numeric":
+				if !sp.Type.Base.IsNumeric() {
+					c.errf("OT019", prop.Pos, ap, "numeric operand %s.%s must be numeric; got %s", ot.APIName, arg.Property, sp.Type)
+				}
+			case "int":
+				if sp.Type.Base != TInteger && sp.Type.Base != TLong {
+					c.errf("OT019", prop.Pos, ap, "integer operand %s.%s must be integer or long; got %s", ot.APIName, arg.Property, sp.Type)
+				}
+			case "date":
+				if !isDateLike(sp.Type.Base) {
+					c.errf("OT019", prop.Pos, ap, "date operand %s.%s must be date or timestamp; got %s", ot.APIName, arg.Property, sp.Type)
+				}
+			case "matchProp":
+				if prop.Type.Base.IsNumeric() {
+					if !sp.Type.Base.IsNumeric() {
+						c.errf("OT019", prop.Pos, ap, "operand %s.%s is %s, want numeric matching %s", ot.APIName, arg.Property, sp.Type.Base, prop.Type.Base)
+					}
+				} else if sp.Type.Base != prop.Type.Base {
+					c.errf("OT019", prop.Pos, ap, "operand %s.%s is %s, want %s", ot.APIName, arg.Property, sp.Type.Base, prop.Type.Base)
+				}
+			case "orderableMatchProp":
+				if !isOrderable(sp.Type.Base) {
+					c.errf("OT019", prop.Pos, ap, "operand %s.%s must be an orderable scalar; got %s", ot.APIName, arg.Property, sp.Type)
+				} else if prop.Type.Base.IsNumeric() {
+					if !sp.Type.Base.IsNumeric() {
+						c.errf("OT019", prop.Pos, ap, "operand %s.%s is %s, want numeric", ot.APIName, arg.Property, sp.Type.Base)
+					}
+				} else if sp.Type.Base != prop.Type.Base {
+					c.errf("OT019", prop.Pos, ap, "operand %s.%s is %s, want %s", ot.APIName, arg.Property, sp.Type.Base, prop.Type.Base)
+				}
+			}
+			return
+		}
+		switch expect {
+		case "numeric":
+			if !isNumLit(arg.Literal) {
+				c.errf("OT019", prop.Pos, ap, "numeric literal must be a number; got %T", arg.Literal)
+			}
+		case "int":
+			n, ok := isIntLit(arg.Literal)
+			if !ok || n < 0 || n > 18 {
+				c.errf("OT019", prop.Pos, ap, "round scale literal must be an integer in 0..18; got %v", arg.Literal)
+			}
+		case "date":
+			if _, ok := arg.Literal.(string); !ok {
+				c.errf("OT019", prop.Pos, ap, "date literal must be an ISO date or RFC3339 string; got %T", arg.Literal)
+			}
+		case "matchProp", "orderableMatchProp":
+			if prop.Type.Base.IsNumeric() && !isNumLit(arg.Literal) {
+				c.errf("OT019", prop.Pos, ap, "literal must be a number for %s derived property; got %T", prop.Type.Base, arg.Literal)
+			}
+		}
+	}
+
+	switch op {
+	case "case":
+		if len(expr.Args) > 0 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "case expression uses cases/else instead of args")
+		}
+		if len(expr.Cases) == 0 {
+			c.errf("OT019", prop.Pos, pp+".expr.cases", "case expression requires at least one branch in cases")
+			return
+		}
+		for i := range expr.Cases {
+			br := &expr.Cases[i]
+			bp := fmt.Sprintf("%s.expr.cases[%d]", pp, i)
+			wp := ot.Properties[br.When.Property]
+			if br.When.Property == "" || wp == nil || wp.Type.Base == TVector {
+				c.errf("OT019", prop.Pos, bp+".when.property", "%s has no queryable property %q", ot.APIName, br.When.Property)
+			} else {
+				cop := strings.TrimSpace(br.When.Op)
+				if cop == "" {
+					cop = "eq"
+				}
+				switch strings.ToLower(cop) {
+				case "eq":
+					br.When.Op = "eq"
+					if br.When.Value == nil || len(br.When.Values) > 0 {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op eq requires value (not values)")
+					}
+				case "neq":
+					br.When.Op = "neq"
+					if br.When.Value == nil || len(br.When.Values) > 0 {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op neq requires value (not values)")
+					}
+				case "gt", "gte", "lt", "lte":
+					br.When.Op = strings.ToLower(cop)
+					if !isOrderable(wp.Type.Base) {
+						c.errf("OT019", prop.Pos, bp+".when.op", "case when op %s requires an orderable property; %s.%s is %s", br.When.Op, ot.APIName, wp.APIName, wp.Type)
+					}
+					if br.When.Value == nil || len(br.When.Values) > 0 {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op %s requires value", br.When.Op)
+					}
+				case "in":
+					br.When.Op = "in"
+					if len(br.When.Values) == 0 || br.When.Value != nil {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op in requires non-empty values (not value)")
+					}
+				case "isnull":
+					br.When.Op = "isNull"
+					if br.When.Value != nil || len(br.When.Values) > 0 {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op isNull must not set value or values")
+					}
+				case "isnotnull":
+					br.When.Op = "isNotNull"
+					if br.When.Value != nil || len(br.When.Values) > 0 {
+						c.errf("OT019", prop.Pos, bp+".when", "case when op isNotNull must not set value or values")
+					}
+				default:
+					c.errf("OT019", prop.Pos, bp+".when.op", "case when op must be eq, neq, gt, gte, lt, lte, in, isNull, or isNotNull; got %q", br.When.Op)
+				}
+			}
+			checkOperand(bp+".then", br.Then, "matchProp")
+		}
+		if expr.Else != nil {
+			checkOperand(pp+".expr.else", *expr.Else, "matchProp")
+		}
+		return
+
+	case "abs":
+		if !prop.Type.Base.IsNumeric() {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "abs derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) != 1 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "abs requires exactly 1 operand")
+			return
+		}
+		checkOperand(pp+".expr.args[0]", expr.Args[0], "numeric")
+		return
+
+	case "round":
+		if !prop.Type.Base.IsNumeric() {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "round derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) != 1 && len(expr.Args) != 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "round requires 1 or 2 operands")
+			return
+		}
+		checkOperand(pp+".expr.args[0]", expr.Args[0], "numeric")
+		if len(expr.Args) == 2 {
+			checkOperand(pp+".expr.args[1]", expr.Args[1], "int")
+		}
+		return
+
+	case "datediff":
+		if !prop.Type.Base.IsNumeric() {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "dateDiff derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		unit := strings.ToLower(strings.TrimSpace(expr.Unit))
+		if unit == "" {
+			unit = "day"
+		}
+		switch unit {
+		case "second", "minute", "hour", "day":
+			expr.Unit = unit
+		default:
+			c.errf("OT019", prop.Pos, pp+".expr.unit", "dateDiff unit must be second, minute, hour, or day; got %q", expr.Unit)
+		}
+		if len(expr.Args) != 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "dateDiff requires exactly 2 date/timestamp operands")
+			return
+		}
+		checkOperand(pp+".expr.args[0]", expr.Args[0], "date")
+		checkOperand(pp+".expr.args[1]", expr.Args[1], "date")
+		return
+
+	case "dateadd":
+		if !isDateLike(prop.Type.Base) {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "dateAdd derived property %s.%s must have type date or timestamp; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		unit := strings.ToLower(strings.TrimSpace(expr.Unit))
+		if unit == "" {
+			unit = "day"
+		}
+		switch unit {
+		case "second", "minute", "hour", "day":
+			expr.Unit = unit
+		default:
+			c.errf("OT019", prop.Pos, pp+".expr.unit", "dateAdd unit must be second, minute, hour, or day; got %q", expr.Unit)
+		}
+		if len(expr.Args) != 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "dateAdd requires exactly 2 operands (date/timestamp, numeric delta)")
+			return
+		}
+		checkOperand(pp+".expr.args[0]", expr.Args[0], "date")
+		checkOperand(pp+".expr.args[1]", expr.Args[1], "numeric")
+		return
+
+	case "least", "greatest":
+		if !isOrderable(prop.Type.Base) {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "%s derived property %s.%s must have an orderable scalar type; got %s", op, ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) < 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "%s requires at least 2 operands", op)
+			return
+		}
+		for i, arg := range expr.Args {
+			checkOperand(fmt.Sprintf("%s.expr.args[%d]", pp, i), arg, "orderableMatchProp")
+		}
+		return
+
+	case "nullif":
+		if !prop.Type.Base.IsScalar() {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "nullif derived property %s.%s must have scalar type; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) != 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "nullif requires exactly 2 operands")
+			return
+		}
+		checkOperand(pp+".expr.args[0]", expr.Args[0], "matchProp")
+		checkOperand(pp+".expr.args[1]", expr.Args[1], "matchProp")
+		return
+
+	case "add", "sub", "mul", "div":
+		if !prop.Type.Base.IsNumeric() {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "arithmetic derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) < 2 {
 			c.errf("OT019", prop.Pos, pp+".expr.args", "expr.args must have at least 2 operands")
 			return
 		}
-		switch op {
-		case "add", "sub", "mul", "div":
-			if !prop.Type.Base.IsNumeric() {
-				c.errf("OT019", prop.Pos, pp+".expr.op", "arithmetic derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
-			}
-			if (op == "sub" || op == "div") && len(d.Expr.Args) != 2 {
-				c.errf("OT019", prop.Pos, pp+".expr.args", "%s requires exactly 2 operands", op)
-			}
-		case "concat":
-			if prop.Type.Base != TString {
-				c.errf("OT019", prop.Pos, pp+".expr.op", "concat derived property %s.%s must have type string; got %s", ot.APIName, prop.APIName, prop.Type)
-			}
-		case "coalesce":
-		default:
-			c.errf("OT019", prop.Pos, pp+".expr.op", "expr.op must be add, sub, mul, div, concat or coalesce; got %q", d.Expr.Op)
+		if (op == "sub" || op == "div") && len(expr.Args) != 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "%s requires exactly 2 operands", op)
+		}
+		for i, arg := range expr.Args {
+			checkOperand(fmt.Sprintf("%s.expr.args[%d]", pp, i), arg, "numeric")
+		}
+		return
+
+	case "concat":
+		if prop.Type.Base != TString {
+			c.errf("OT019", prop.Pos, pp+".expr.op", "concat derived property %s.%s must have type string; got %s", ot.APIName, prop.APIName, prop.Type)
+		}
+		if len(expr.Args) < 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "expr.args must have at least 2 operands")
 			return
 		}
-		for i, arg := range d.Expr.Args {
-			ap := fmt.Sprintf("%s.expr.args[%d]", pp, i)
-			if (arg.Property != "") == (arg.Literal != nil) {
-				c.errf("OT019", prop.Pos, ap, "each expr operand must set either property or literal (not both)")
-				continue
-			}
-			if arg.Property != "" {
-				sp := ot.Properties[arg.Property]
-				if sp == nil || sp.Type.Base == TVector {
-					c.errf("OT019", prop.Pos, ap, "%s has no queryable property %q", ot.APIName, arg.Property)
-					continue
-				}
-				switch op {
-				case "add", "sub", "mul", "div":
-					if !sp.Type.Base.IsNumeric() {
-						c.errf("OT019", prop.Pos, ap, "arithmetic operand %s.%s must be numeric; got %s", ot.APIName, arg.Property, sp.Type)
-					}
-				case "coalesce":
-					if sp.Type.Base != prop.Type.Base {
-						c.errf("OT019", prop.Pos, ap, "coalesce operand %s.%s is %s, want %s", ot.APIName, arg.Property, sp.Type.Base, prop.Type.Base)
-					}
-				}
-			} else if op == "add" || op == "sub" || op == "mul" || op == "div" {
-				switch arg.Literal.(type) {
-				case int, int64, float64:
-				default:
-					c.errf("OT019", prop.Pos, ap, "arithmetic literal must be a number; got %T", arg.Literal)
-				}
-			}
+		for i, arg := range expr.Args {
+			checkOperand(fmt.Sprintf("%s.expr.args[%d]", pp, i), arg, "any")
 		}
+		return
+
+	case "coalesce":
+		if len(expr.Args) < 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "expr.args must have at least 2 operands")
+			return
+		}
+		for i, arg := range expr.Args {
+			checkOperand(fmt.Sprintf("%s.expr.args[%d]", pp, i), arg, "matchProp")
+		}
+		return
+
+	default:
+		c.errf("OT019", prop.Pos, pp+".expr.op", "expr.op must be add, sub, mul, div, concat, coalesce, case, dateDiff, dateAdd, round, abs, least, greatest, or nullif; got %q", expr.Op)
 	}
 }
 
@@ -530,10 +777,8 @@ func (c *compiler) derivedDeps(n propNode) []propNode {
 		}
 	}
 	if d.Expr != nil {
-		for _, arg := range d.Expr.Args {
-			if arg.Property != "" {
-				out = append(out, propNode{n.typ, arg.Property})
-			}
+		for _, propRef := range d.Expr.ReferencedProperties() {
+			out = append(out, propNode{n.typ, propRef})
 		}
 	}
 	if d.Function != nil {
@@ -715,10 +960,8 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 			}
 		}
 		if d.Expr != nil {
-			for _, arg := range d.Expr.Args {
-				if arg.Property != "" {
-					walk(propNode{u.typ, arg.Property})
-				}
+			for _, propRef := range d.Expr.ReferencedProperties() {
+				walk(propNode{u.typ, propRef})
 			}
 		}
 		if d.Function != nil {
@@ -848,10 +1091,8 @@ func (o *CompiledOntology) CrossOntologyDerivedSources(typ, propName string) []C
 			}
 		}
 		if d.Expr != nil {
-			for _, arg := range d.Expr.Args {
-				if arg.Property != "" {
-					walk(propNode{u.typ, arg.Property})
-				}
+			for _, propRef := range d.Expr.ReferencedProperties() {
+				walk(propNode{u.typ, propRef})
 			}
 		}
 	}
@@ -918,6 +1159,9 @@ func (c *compiler) synthesizeActionLogs() {
 	var enabled []*ActionType
 	for _, name := range keys(c.out.ActionTypes) {
 		at := c.out.ActionTypes[name]
+		if at.IsFederated() {
+			continue
+		}
 		if at.ActionLog || c.out.ActionLogs {
 			enabled = append(enabled, at)
 		}

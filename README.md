@@ -96,7 +96,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | HC005 | 错误 | 高阶数据质检或级联熔断配置非法：healthChecks.volumeDrift、numericBounds/distribution、customPredicate（受控声明式 where 谓词）参数非法，或 onFailure（ALERT_ONLY / BLOCK_DOWNSTREAM）与严重级别配置冲突。 |
 | HC006 | 错误 | 跨对象语义守恒不变量质检（crossObjectInvariants）非法：crossObjectInvariants 仅支持物化对象类型经本地或同库物化跨本体链接下推 SQL 校验 LINK_CARDINALITY（minCount/maxCount 非负且 min<=max）、AGGREGATE_EQUALITY（本对象与目标对象存储数值非密文列按 sum/count/min/max 聚合比对且 tolerance >= 0）或 PROPERTY_COMPARISON（跨单跳链接比对源与目标非密文兼容标量列的 ==/!=/</<=/>/>= 关系）。 |
 | AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
-| AT002 | 错误 | 参数类型非法：参数类型必须是标量、attachment、mediaReference、objectRef<T/@I>、objectRefList<T/@I> 或 objectSet<T/@I>，且目标类型存在。 |
+| AT002 | 错误 | 参数类型非法：参数类型必须是标量、geopoint、geoshape、struct、array<T>、attachment、mediaReference、objectRef<T/@I>、objectRefList<T/@I> 或 objectSet<T/@I>，且目标类型存在。 |
 | AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |
 | AT004 | 错误 | 规则或副作用非法：Set 中的属性必须存在且类型匹配；副作用必须是 webhook 或 notifyTo。 |
 | AT005 | 错误 | 编辑目标不是对象参数：modifyObject 和 deleteObject 的 object 必须引用 objectRef 参数。 |
@@ -114,6 +114,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT017 | 错误 | 函数的系统身份读取声明非法：function.systemReader 须写明 IAM 服务账号 principalId，并逐个列出可读的已物化对象类型和属性；不支持加密属性、向量和查询时计算的派生属性。发布时该账号须启用，且已由管理员授权给本体。 |
 | AT018 | 错误 | PRE_COMMIT 同步动作 Webhook 或模板参数配置非法：单动作最多声明 1 个 mode=PRE_COMMIT 的同步 Webhook，timeoutMs 须位于 [200, 10000] 毫秒范围内，responseMapping 的 JSONPath 须以 $ 开头且键符合成员命名规范；Webhook URL/Body 模板引用的参数与对象属性以及规则中引用的 {{webhookResponse.<key>}} 必须已声明且不可读取 Cipher 密文列。 |
 | AT019 | 错误 | 条件规则 when、objectSet 批量参数或跨规则引用 {{rules.<id>}} 非法：规则 id 在动作内须唯一且符合成员命名规范，when 必须是合法布尔 CEL 表达式且禁止读取 Cipher 密文列；{{rules.<id>}} 仅允许引用前序已声明的 createObject 或 createOrModifyObject 规则且目标类型与外键/链接端点兼容；modifyObject 绑定接口集合参数时赋值属性须为接口已声明的非主键非派生存储列。 |
+| AT022 | 错误 | 动作复合或空间参数结构、默认值或赋值类型非法：ActionParam 的 fields 仅可声明在 struct 或 array<struct> 参数上且不超过最大嵌套深度；struct/array/geopoint/geoshape 参数的默认值与模板字段路径（{{structParam.field}} / {{geoParam.lat}}）须匹配声明结构，且整值赋值给对象属性时须满足类型与结构兼容。 |
 | WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
 | WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
 | WH003 | 错误 | 连接器或 Webhook mTLS 证书与 OAuth2 配置非法：Connector 与 Webhook 的 tls.clientCertSecretRef 与 tls.clientKeySecretRef 必须成对出现，所有 tls.*SecretRef 及 Webhook oauth2.clientSecretRef 必须以 vault:// 或 env:// 开头且 oauth2 须提供非空 tokenUrl 与 clientId。 |
@@ -214,6 +215,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | FD001 | 错误 | 跨本体联邦导出或导入契约非法：ontology.exports 列出的 valueTypes、sharedProperties、interfaceTypes 或 objectTypes 必须在当前本体存在且非自动生成日志类型；ontology.imports 的 alias 与 ontology 须合法唯一、禁止自导入或跨本体导入环，目标本体须在同组织内已发布且版本不低于 minVersion，跨本体引用必须命中上游 exports 白名单。 |
 | FD002 | 错误 | 跨本体只读关联配置非法：声明 targetOntology 的跨本体 LinkType 必须指向已导入本体中列入 exports.objectTypes 的对象类型，仅允许只读 foreignKey（外键须位于本本体 from 对象且基数为 ONE，可选声明无冲突的反向 to.apiName 与 ONE/MANY 基数供上游双向只读透视），严禁跨本体 joinTable、viaObjectType、边属性、写策略或动作写编辑。 |
 | FD003 | 错误 | 跨本体派生属性或跨本体接口实现契约非法：跨本体 derived 仅允许在物化非虚拟对象上通过单跳（最大跨本体跳数 1）跨本体链接使用 select 或 aggregate 引用上游导出物化对象的持久化非 Cipher、非向量属性（禁止多跳或循环跨本体派生链）；导出接口的 links 目标必须同步列入 ontology.exports 白名单，且下游跨本体接口实现必须完整满足属性与关系契约。 |
+| FD004 | 错误 | 跨本体动态联邦（动作/函数）导出或引用非法：ontology.exports.actionTypes 与 functionTypes 须指向本本体已声明资产且其签名引用的对象类型、接口与值类型须同步列入 ontology.exports；消费方仅允许引用已导入本体显式导出的 <alias>.<actionApiName> 与 <alias>.<functionApiName>。 |
 | ES001 | 错误 | 受控事件流订阅（eventSubscriptions）配置非法：eventSubscription 须具有唯一成员名 apiName，绑定已声明的物化对象类型与本组织内活跃的 IAM 服务主体 principalId，声明非空无重复的 events（ADDED/MODIFIED/REMOVED 子集），envelope 仅支持 native 或 cloudevents_1_0，filter 仅允许引用非向量、非函数派生、非 Cipher 的已声明属性，且 target 必须精确声明固定 URL webhook 或 kafka（含有效 kafka 连接器与主题）之一。发布时该服务主体须启用，且已由管理员授权给本体。 |
 | ES002 | 错误 | 事件流订阅合规事由声明（purpose）非法或缺失：eventSubscription 声明的 purpose 须符合合法事由编码格式；若目标对象类型声明了 requirePurpose: true，则事件订阅必须声明静态 purpose 且须落入该对象类型的 allowedPurposes（若已限定）。 |
 

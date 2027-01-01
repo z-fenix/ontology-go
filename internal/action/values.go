@@ -146,6 +146,53 @@ func coerce(base spec.BaseType, v any) (any, error) {
 	return nil, fmt.Errorf("unsupported parameter type %s", base)
 }
 
+// coerceParam converts and recursively validates a JSON-decoded ActionParam value (including struct,
+// array<scalar|geopoint|geoshape|attachment|mediaReference|struct>, geopoint, and geoshape).
+func coerceParam(ont *spec.CompiledOntology, p *spec.ActionParam, v any) (any, error) {
+	if p == nil {
+		return v, nil
+	}
+	return coerceTypeRef(ont, p.Type.ToTypeRef(), p.Fields, v)
+}
+
+func coerceTypeRef(ont *spec.CompiledOntology, tr spec.TypeRef, fields map[string]*spec.StructField, v any) (any, error) {
+	switch tr.Base {
+	case spec.TStruct:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("expected struct object, got %T", v)
+		}
+		return objstore.ValidateStructValue(ont, fields, m)
+	case spec.TArray:
+		items, ok := v.([]any)
+		if !ok {
+			return nil, fmt.Errorf("expected array for %s, got %T", tr, v)
+		}
+		if tr.Elem == nil {
+			return items, nil
+		}
+		out := make([]any, len(items))
+		for i, item := range items {
+			var (
+				cv  any
+				err error
+			)
+			if tr.Elem.Base == spec.TStruct {
+				cv, err = coerceTypeRef(ont, *tr.Elem, fields, item)
+			} else {
+				cv, err = coerceTypeRef(ont, *tr.Elem, nil, item)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("[%d]: %w", i, err)
+			}
+			out[i] = cv
+		}
+		return out, nil
+	default:
+		return coerce(tr.Base, v)
+	}
+}
+
 // coerceLiteral converts a literal from a rule's `set:` block to the property's type.
 func coerceLiteral(p *spec.Property, s string) any {
 	switch p.Type.Base {
@@ -175,8 +222,12 @@ func zeroValue(base spec.BaseType) any {
 		return false
 	case spec.TTimestamp, spec.TDate:
 		return time.Time{}
-	case spec.TMediaReference, spec.TStruct:
+	case spec.TGeoPoint:
+		return map[string]any{"lat": float64(0), "lon": float64(0)}
+	case spec.TGeoShape, spec.TMediaReference, spec.TStruct:
 		return map[string]any{}
+	case spec.TArray:
+		return []any{}
 	}
 	return ""
 }
@@ -277,14 +328,33 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 			return err
 		}
 	case spec.TArray:
-		if p.Type.Elem != nil && p.Type.Elem.Base == spec.TMediaReference {
-			items, ok := v.([]any)
-			if !ok {
-				return fmt.Errorf("expected array of mediaReference objects, got %T", v)
-			}
+		items, ok := v.([]any)
+		if !ok {
+			return fmt.Errorf("expected array for %s, got %T", p.Type, v)
+		}
+		if p.Type.Elem != nil {
 			for idx, item := range items {
-				if _, err := objstore.ValidateMediaReferenceValue(item, p.MediaConstraint); err != nil {
-					return fmt.Errorf("[%d]: %w", idx, err)
+				switch p.Type.Elem.Base {
+				case spec.TMediaReference:
+					if _, err := objstore.ValidateMediaReferenceValue(item, p.MediaConstraint); err != nil {
+						return fmt.Errorf("[%d]: %w", idx, err)
+					}
+				case spec.TStruct:
+					if _, err := objstore.ValidateStructValue(ont, p.Fields, item); err != nil {
+						return fmt.Errorf("[%d]: %w", idx, err)
+					}
+				case spec.TGeoPoint:
+					if _, err := objstore.ParseGeoPointValue(item); err != nil {
+						return fmt.Errorf("[%d]: %w", idx, err)
+					}
+				case spec.TGeoShape:
+					if _, err := objstore.ParseGeoShapeValue(item); err != nil {
+						return fmt.Errorf("[%d]: %w", idx, err)
+					}
+				default:
+					if _, err := coerce(p.Type.Elem.Base, item); err != nil {
+						return fmt.Errorf("[%d]: %w", idx, err)
+					}
 				}
 			}
 		}

@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Layers, Play, RotateCcw, ShoppingCart, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Globe2, Layers, Play, RotateCcw, ShoppingCart, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,6 +16,14 @@ import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontol
 import type { ActionFormSection, ActionParam, ActionType, ApplyResult, CompiledOntology, I18nMap, ObjectView } from "../types";
 import { acceptsObjectType, boundParamObject, objectParamText, rejectedObjectReason } from "../utils/objectReferences";
 import { useRepeatableApply } from "../utils/repeatableApply";
+import {
+  ArrayParamEditor,
+  GeoPointParamPicker,
+  GeoShapeParamEditor,
+  StructParamEditor,
+  isComplexOrSpatialBase,
+  parseStructuredActionParam,
+} from "./ComplexActionParamEditors";
 import { MissingMarkingCallout } from "./MissingMarkingJitModal";
 
 const RE_MUSTACHE = /\{\{([^}]+)\}\}/g;
@@ -40,6 +48,9 @@ function enumOptionsForParam(param: ActionParam, ontology: CompiledOntology): st
 
 function coerceParamValue(raw: string, base: string | undefined): unknown {
   if (raw === "") return undefined;
+  if (isComplexOrSpatialBase(base)) {
+    return parseStructuredActionParam(raw, base);
+  }
   if (base === "integer" || base === "long") {
     const n = parseInt(raw, 10);
     return Number.isNaN(n) ? raw : n;
@@ -957,15 +968,61 @@ export function GovernedActionForm({
     const isNumeric =
       (p.type.kind === "primitive" || p.type.kind === "scalar") &&
       (p.type.base === "integer" || p.type.base === "long" || p.type.base === "double" || p.type.base === "decimal");
+    const isComplexSpatial =
+      (p.type.kind === "primitive" || p.type.kind === "scalar") && isComplexOrSpatialBase(p.type.base);
+    const spanWide = !compact && (isComplexSpatial || p.type.kind === "objectSet");
+
+    const parsedStructVal = (() => {
+      if (p.type.base !== "struct") return {};
+      try {
+        const parsed = values[pn] ? JSON.parse(values[pn]) : {};
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+      } catch {
+        return {};
+      }
+    })();
+
+    const parsedArrayVal = (() => {
+      if (p.type.base !== "array") return [];
+      try {
+        const parsed = values[pn] ? JSON.parse(values[pn]) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    const parsedGeoPointVal = (() => {
+      if (p.type.base !== "geopoint") return null;
+      try {
+        const parsed = values[pn] ? JSON.parse(values[pn]) : null;
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as { lat?: number; lon?: number })
+          : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const typeLabel =
+      p.type.kind === "primitive" || p.type.kind === "scalar"
+        ? p.type.base === "array" && p.type.elem
+          ? `array<${p.type.elem.base}>`
+          : p.type.base
+        : p.type.objectType || p.type.interface || p.type.kind;
 
     return (
-      <div key={pn} className="flex flex-col gap-1 min-w-0" data-testid={`action-field-${action.apiName}-${pn}`}>
+      <div
+        key={pn}
+        className={`flex flex-col gap-1 min-w-0 ${spanWide ? "md:col-span-2" : ""}`}
+        data-testid={`action-field-${action.apiName}-${pn}`}
+      >
         <div className="flex items-center justify-between gap-1 flex-wrap min-w-0">
           <FieldLabel required={p.required}>
             <span>{resolveLabel(p, locale, pn)}</span>{" "}
-            <span className="font-mono-num font-normal opacity-70 text-[10.5px]">
-              ({p.type.kind === "primitive" || p.type.kind === "scalar" ? p.type.base : p.type.objectType || p.type.interface || p.type.kind})
-            </span>
+            <span className="font-mono-num font-normal opacity-70 text-[10.5px]">({typeLabel})</span>
           </FieldLabel>
           {boundVar && (
             <Badge tone="ai" mono className="text-[10px] max-w-full truncate">
@@ -990,6 +1047,43 @@ export function GovernedActionForm({
               {t("kineticOps.objectSetHint")}
             </div>
           </div>
+        ) : p.type.base === "struct" && p.fields && Object.keys(p.fields).length > 0 ? (
+          <StructParamEditor
+            path={pn}
+            fields={p.fields}
+            fieldOrder={p.fieldOrder}
+            value={parsedStructVal}
+            onChange={(nextObj) =>
+              handleUserChange(pn, Object.keys(nextObj).length > 0 ? JSON.stringify(nextObj) : "")
+            }
+            hasError={Boolean(fieldErr)}
+          />
+        ) : p.type.base === "array" ? (
+          <ArrayParamEditor
+            path={pn}
+            elemType={p.type.elem ?? { base: "string" }}
+            elemFields={p.fields}
+            elemFieldOrder={p.fieldOrder}
+            value={parsedArrayVal}
+            onChange={(nextArr) =>
+              handleUserChange(pn, nextArr.length > 0 ? JSON.stringify(nextArr) : "")
+            }
+            hasError={Boolean(fieldErr)}
+          />
+        ) : p.type.base === "geopoint" ? (
+          <GeoPointParamPicker
+            path={pn}
+            value={parsedGeoPointVal}
+            onChange={(nextPt) => handleUserChange(pn, nextPt ? JSON.stringify(nextPt) : "")}
+            hasError={Boolean(fieldErr)}
+          />
+        ) : p.type.base === "geoshape" ? (
+          <GeoShapeParamEditor
+            path={pn}
+            rawValue={values[pn] ?? ""}
+            onChangeRaw={(nextRaw) => handleUserChange(pn, nextRaw)}
+            hasError={Boolean(fieldErr)}
+          />
         ) : p.type.base === "mediaReference" ? (
           <Input
             type="text"
@@ -1119,6 +1213,17 @@ export function GovernedActionForm({
 
   const formBody = (
     <div className="flex flex-col gap-3" data-testid={`governed-action-form-${action.apiName}`}>
+      {action.sourceOntology && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="federated-action-provider-badge">
+          <Badge tone="ai" mono>
+            <Globe2 size={11} />{" "}
+            {t("kineticFederationAndParams.federatedProviderBadge", {
+              ontology: action.sourceOntology,
+              remote: action.remoteApiName || action.apiName,
+            })}
+          </Badge>
+        </div>
+      )}
       {hasPreCommitWebhook && (
         <div className="flex flex-wrap items-center gap-1.5" data-testid={`action-precommit-badge-${action.apiName}`}>
           <Badge tone="amber" mono>

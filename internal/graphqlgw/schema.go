@@ -2398,6 +2398,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 			if err := names.take(in, "action type "+name); err != nil {
 				return nil, err
 			}
+			typePrefix := gqlName(upperFirst(name))
 			fields := gql.InputObjectConfigFieldMap{}
 			required := false
 			for _, pn := range at.ParamOrder {
@@ -2405,15 +2406,27 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				f := gqlName(pn)
 				wireName[f] = pn
 				var t gql.Input
+				var err error
 				switch p.Type.Kind {
 				case spec.KindObjectRef:
-					t = gql.ID
+					if p.Type.Interface != "" {
+						t = ifaceRefInput
+					} else {
+						t = gql.ID
+					}
 				case spec.KindObjectRefList:
-					t = gql.NewList(gql.NewNonNull(gql.ID))
+					if p.Type.Interface != "" {
+						t = gql.NewList(gql.NewNonNull(ifaceRefInput))
+					} else {
+						t = gql.NewList(gql.NewNonNull(gql.ID))
+					}
 				case spec.KindObjectSet:
 					t = jsonScalar
 				default:
-					t = scalarFor(p.Type.Base)
+					t, err = typeRefInput(typePrefix+upperFirst(f), p.Type.ToTypeRef(), p.Fields, p.FieldOrder, names, geoPointInput)
+					if err != nil {
+						return nil, err
+					}
 				}
 				if p.Required && p.Default == nil {
 					t = gql.NewNonNull(t)
@@ -2426,6 +2439,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					} else {
 						desc = "Composable ObjectSet AST targeting " + p.Type.ObjectType + "."
 					}
+				} else if p.Type.Interface != "" {
+					desc = "Object reference implementing interface @" + p.Type.Interface + "."
 				} else if p.Type.ObjectType != "" {
 					desc = "Primary key of " + p.Type.ObjectType + "."
 				}

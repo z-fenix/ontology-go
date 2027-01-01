@@ -53,6 +53,8 @@ func celVars(ont *spec.CompiledOntology, at *spec.ActionType, rp *resolvedParams
 				if d, err := expr.DecimalNumber(v); err == nil {
 					v = d
 				}
+			} else if p.Type.Base == spec.TStruct || p.Type.Base == spec.TArray {
+				v = celValue(p.Type.ToTypeRef(), p.Fields, v)
 			}
 			vars[name] = v
 			paramsMap[name] = v
@@ -226,7 +228,7 @@ func renderSet(env *expr.Env, vars map[string]any, at *spec.ActionType, rp *reso
 			if pDef := at.Parameters[paramName]; pDef != nil && !pDef.Required {
 				if _, provided := rp.values[paramName]; !provided {
 					switch prop.Type.Base {
-					case spec.TMediaReference, spec.TStruct, spec.TGeoPoint, spec.TGeoShape:
+					case spec.TMediaReference, spec.TStruct, spec.TGeoPoint, spec.TGeoShape, spec.TArray:
 						continue
 					}
 				}

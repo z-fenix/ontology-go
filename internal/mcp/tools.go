@@ -850,18 +850,50 @@ func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string
 	return s
 }
 
+func encodeKineticToolName(prefix, apiName string) string {
+	return prefix + strings.ReplaceAll(apiName, ".", "__")
+}
+
 func paramSchema(ont *spec.CompiledOntology, p *spec.ActionParam) map[string]any {
 	var s map[string]any
 	switch p.Type.Kind {
 	case spec.KindObjectRef:
-		s = map[string]any{"type": "string", "description": "Primary key of a " + p.Type.ObjectType}
+		if p.Type.Interface != "" {
+			s = map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"type": map[string]any{"type": "string", "description": "Concrete object type implementing @" + p.Type.Interface},
+					"pk":   map[string]any{"type": "string"},
+				},
+				"required":             []string{"type", "pk"},
+				"additionalProperties": false,
+			}
+		} else {
+			s = map[string]any{"type": "string", "description": "Primary key of a " + p.Type.ObjectType}
+		}
 	case spec.KindObjectRefList:
-		s = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-			"description": "Primary keys of " + p.Type.ObjectType + " objects"}
+		if p.Type.Interface != "" {
+			s = map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string"},
+						"pk":   map[string]any{"type": "string"},
+					},
+					"required":             []string{"type", "pk"},
+					"additionalProperties": false,
+				},
+				"description": "Object references implementing @" + p.Type.Interface,
+			}
+		} else {
+			s = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+				"description": "Primary keys of " + p.Type.ObjectType + " objects"}
+		}
 	case spec.KindObjectSet:
 		s = objectSetSchema()
 	default:
-		s = typeRefSchema(ont, spec.TypeRef{Base: p.Type.Base}, p.ValueType, p.Constraints, nil, nil)
+		s = typeRefSchema(ont, p.Type.ToTypeRef(), p.ValueType, p.Constraints, p.Fields, p.FieldOrder)
 	}
 	if p.Default != nil {
 		s["default"] = p.Default
@@ -943,7 +975,7 @@ func functionTool(ont *spec.CompiledOntology, ft *spec.FunctionType) Tool {
 		ann["openWorldHint"] = true
 	}
 	return Tool{
-		Name:        functionPrefix + ft.APIName,
+		Name:        encodeKineticToolName(functionPrefix, ft.APIName),
 		Title:       title,
 		Description: desc,
 		InputSchema: schema(props, required...),
@@ -986,7 +1018,7 @@ func actionTool(ont *spec.CompiledOntology, at *spec.ActionType) Tool {
 		title = at.APIName
 	}
 	return Tool{
-		Name:        actionPrefix + at.APIName,
+		Name:        encodeKineticToolName(actionPrefix, at.APIName),
 		Title:       title,
 		Description: desc,
 		InputSchema: schema(props, required...),
@@ -1262,17 +1294,19 @@ func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) 
 			ifaces = append(ifaces, map[string]any{"name": iname, "displayName": it.DisplayName, "properties": iprops, "links": ilinks})
 		}
 		for _, ft := range exposedFunctions(ont) {
+			fnToolName := encodeKineticToolName(functionPrefix, ft.APIName)
 			functions = append(functions, map[string]any{
-				"tool":        functionPrefix + ft.APIName,
+				"tool":        fnToolName,
 				"description": ft.Description,
 				"output":      ft.Output.Type.String(),
 			})
-			fmt.Fprintf(&b, "function %s%s -> %s: %s\n", functionPrefix, ft.APIName, ft.Output.Type.String(), ft.Description)
+			fmt.Fprintf(&b, "function %s -> %s: %s\n", fnToolName, ft.Output.Type.String(), ft.Description)
 		}
 		for _, at := range exposedActions(ont) {
-			actions = append(actions, map[string]any{"tool": actionPrefix + at.APIName, "description": at.Description,
+			actToolName := encodeKineticToolName(actionPrefix, at.APIName)
+			actions = append(actions, map[string]any{"tool": actToolName, "description": at.Description,
 				"requiresConfirmation": at.AI.RequireHumanConfirmation})
-			fmt.Fprintf(&b, "action %s%s: %s\n", actionPrefix, at.APIName, at.Description)
+			fmt.Fprintf(&b, "action %s: %s\n", actToolName, at.Description)
 		}
 	}
 	res := map[string]any{"ontology": ont.APIName, "version": ont.Version, "objectTypes": types, "actions": actions}

@@ -314,8 +314,8 @@ export function WorkshopActionCartDrawer({
       <div className="flex flex-col gap-3.5" data-testid="workshop-action-cart-drawer">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <Badge tone="blue" mono>
-              <ShoppingCart size={11} /> {items.length}
+            <Badge tone="blue" mono data-testid="action-cart-capacity-badge">
+              <ShoppingCart size={11} /> {t("kineticFederationAndParams.cartCapacityBadge", { count: items.length })}
             </Badge>
             {cartMeta && cartMeta.version > 0 && (
               <Badge tone="neutral" mono data-testid="action-cart-version-badge">
